@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.5
+// @version         2.0.6
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND: PNA, cartões compactos, setas exteriores e atalhos de frota corrigidos · 1.0.44 (simplificação do painel de espionagem + lembrete «por reciclar» do simulador; 1.0.43 intacta)
@@ -1505,7 +1505,23 @@ class OGLight
 
         try
         {
-            if(data && typeof data === 'object') this.db = data;
+            if(data && typeof data === 'object')
+            {
+                // 404 1.0.55: mesmo numa substituição total da base, o PNA já
+                // guardado não se perde — entra por união no objeto novo.
+                try
+                {
+                    const rawNow = GM_getValue(this.DBName);
+                    const storedNow = rawNow ? (typeof rawNow === 'string' ? JSON.parse(rawNow) : rawNow) : null;
+                    if(storedNow?.pna && typeof storedNow.pna === 'object')
+                    {
+                        data.pna = data.pna || { players:{}, allies:{} };
+                        ['players', 'allies'].forEach(sub => { data.pna[sub] = data.pna[sub] || {}; Object.entries(storedNow.pna[sub] || {}).forEach(([k, v]) => { if(!(k in data.pna[sub])) data.pna[sub][k] = v; }); });
+                    }
+                }
+                catch(e) {}
+                this.db = data;
+            }
             else this.dkMerge(); // 404 5.4.3.115: não apagar o que outro separador gravou entretanto
             GM_saveTab({ cache:this.cache }); // doublon for tmp fix
             GM_setValue(this.DBName, JSON.stringify(this.db));
@@ -1542,6 +1558,32 @@ class OGLight
                     else if(name == 'spyIntel' && t(v) > t(dst[k])) dst[k] = v;
                 });
             });
+            // 404 1.0.55 · PNA: a chave pna NÃO está nas dkMergeKeys (decisão da
+            // 1.0.48, pelo precedente do huntProtect) e a gravação escreve a
+            // base TODA — um separador aberto antes de uma marcação, ao gravar
+            // qualquer coisa, escrevia a sua base sem as marcações novas e
+            // elas desapareciam (perda confirmada pelo Ricardo a 10.12.2026).
+            // Passa a haver união própria para o pna, com a mesma regra das
+            // outras chaves: o que está guardado e este separador não viu
+            // apagar, entra; o que este separador apagou de propósito
+            // (está no _dkSeenPna) não volta.
+            try
+            {
+                const srcPna = stored?.pna;
+                if(srcPna && typeof srcPna === 'object')
+                {
+                    const dstPna = this.db.pna = this.db.pna || { players:{}, allies:{} };
+                    dstPna.players = dstPna.players || {}; dstPna.allies = dstPna.allies || {};
+                    const seenPna = this._dkSeenPna || { players:new Set(), allies:new Set() };
+                    ['players', 'allies'].forEach(sub =>
+                    {
+                        const srcSub = srcPna[sub];
+                        if(!srcSub || typeof srcSub !== 'object') return;
+                        Object.entries(srcSub).forEach(([k, v]) => { if(!(k in dstPna[sub]) && !seenPna[sub].has(k)) dstPna[sub][k] = v; });
+                    });
+                }
+            }
+            catch(e) {}
         }
         catch(error) { console.warn('404 junção da base de dados', error); }
         this.dkSnapshot();
@@ -1551,6 +1593,10 @@ class OGLight
     {
         this._dkSeen = {};
         OGLight.dkMergeKeys.forEach(name => { this._dkSeen[name] = new Set(Object.keys(this.db?.[name] || {})); });
+        // 404 1.0.55: também as entradas do PNA — é assim que a união do
+        // dkMerge distingue «apagado de propósito neste separador» (não volta)
+        // de «marcado noutro separador depois de este abrir» (entra).
+        this._dkSeenPna = { players:new Set(Object.keys(this.db?.pna?.players || {})), allies:new Set(Object.keys(this.db?.pna?.allies || {})) };
     }
 
     isUserActive()
@@ -2755,6 +2801,7 @@ else
         try { unsafeWindow.ogl = new OGLight(params); }
         catch(error) { cmdShowError('arranque', error); }
         try { setTimeout(() => CmdBackup.start(unsafeWindow.ogl), 5000); } catch(error) { console.warn('404 Backup', error); }
+        try { setTimeout(() => CmdPNA.recover(unsafeWindow.ogl), 6500); } catch(error) { console.warn('404 PNA', error); }
         try { setTimeout(() => CmdSettingsSync.start(unsafeWindow.ogl), 2500); } catch(error) { console.warn('404 definições', error); }
         try { setTimeout(() => CmdVersion.start(unsafeWindow.ogl), 1800); } catch(error) { console.warn('404 versão', error); }
         try { setTimeout(() => CmdOnboard.show(unsafeWindow.ogl), 2500); } catch(error) { console.warn('404 boas-vindas', error); }
@@ -10344,39 +10391,32 @@ class GalaxyManager extends Manager
         {
             Util.addDom('span', { class:'dk_pnaMark tooltip', parent:row.querySelector('.cellPlayerName'), title:protectedAlly ? 'PNA: aliança protegida' : 'PNA: jogador protegido', child:'🛡 PNA' });
         }
+        // 404 1.0.55 · o PNA a sério (CmdPNA — a lista das Definições, dos Alvos
+        // e da espionagem) também se vê na galáxia: selo verde «🤝 PNA» e a
+        // linha tingida. Antes a galáxia só mostrava o huntProtect e uma
+        // marcação feita nos painéis não aparecia aqui (nem ao contrário).
+        row.querySelector('.dk_pnaBadge')?.remove();
+        if(CmdPNA.check(this.ogl, player.name, allyTag, allyId))
+        {
+            row.classList.add('dk_pnaRow');
+            CmdPNA.css();
+            Util.addDom('span', { class:'dk_pnaBadge', parent:row.querySelector('.cellPlayerName'), child:'🤝 PNA', title:'PNA: espionagem e ataque bloqueados nos painéis do 404' });
+        }
         if(!isOwn && !row.querySelector('.dk_pnaButton'))
         {
-            Util.addDom('span', { class:'dk_pnaButton tooltip', parent:row.querySelector('.cellPlayerName'), title:'Adicionar/remover PNA', child:'🛡', onclick:() =>
+            // 404 1.0.55 · o botão da galáxia passa a marcar no PNA a sério
+            // (CmdPNA — a mesma lista das Definições, dos Alvos e da
+            // espionagem), com a barra de marcação rápida igual à dos Alvos.
+            // Antes abria um prompt() que só mexia no huntProtect (a lista
+            // visual dos «Protegidos» da caça, por uid): a marca não aparecia
+            // na consulta das Definições nem bloqueava nada nos painéis —
+            // para o jogador, o botão «perdeu a ação». O stopPropagation
+            // evita que o clique seja apanhado pelos handlers do nome do
+            // jogador/tooltip do próprio jogo.
+            Util.addDom('span', { class:'dk_pnaButton tooltip', parent:row.querySelector('.cellPlayerName'), title:'PNA: marcar/tirar jogador ou aliança', child:'🤝', onclick:(ev, el) =>
             {
-                const choice = prompt(`PNA para ${player.name || player.uid}\n1 = adicionar/remover jogador\n2 = adicionar/remover aliança\n0 = desativar PNA deste jogador/aliança`, '1');
-                if(choice === '1')
-                {
-                    if(protect.players[player.uid]) delete protect.players[player.uid];
-                    else protect.players[player.uid] = player.name || String(player.uid);
-                }
-                else if(choice === '2')
-                {
-                    const key = allyId || allyTag;
-                    if(!key) { alert('Não foi possível identificar a aliança deste jogador.'); return; }
-                    if(protect.allies[key]) delete protect.allies[key];
-                    else protect.allies[key] = allyTag || key;
-                }
-                else if(choice === '0')
-                {
-                    // Desativar PNA apenas para o jogador/aliança desta linha.
-                    delete protect.players[player.uid];
-                    if(allyId) delete protect.allies[allyId];
-                    if(allyTag)
-                    {
-                        Object.keys(protect.allies).forEach(key =>
-                        {
-                            if(String(protect.allies[key]).toLowerCase() === allyTag.toLowerCase() || String(key).toLowerCase() === allyTag.toLowerCase()) delete protect.allies[key];
-                        });
-                    }
-                }
-                else return;
-                this.ogl.save();
-                this.applyPnaToGalaxy();
+                ev?.preventDefault(); ev?.stopPropagation();
+                this.pnaPickGalaxy(row, player, allyTag, allyId, el);
             }});
         }
 
@@ -10393,6 +10433,50 @@ class GalaxyManager extends Manager
         }
     }
 
+    // 404 1.0.55 · barra de marcação PNA na galáxia, igual à dos Alvos:
+    // marcar/tirar o jogador e/ou a aliança, conforme o que a linha sabe.
+    // Mexe SÓ na lista CmdPNA (ogl.db.pna) e refresca a linha no lugar.
+    pnaPickGalaxy(row, player, allyTag, allyId, anchor)
+    {
+        const same = this._pnaBar && this._pnaBar.dataset?.for == String(player.uid);
+        this.closePnaBar();
+        if(same) return; // segundo toque no mesmo botão fecha a barra
+        CmdPNA.css();
+        const bar = Util.addDom('div', { parent:document.body, class:'dk_pnaPickBar', 'data-for':String(player.uid) });
+        bar.style.cssText = 'position:fixed;z-index:100000;background:#0f172a;border:1px solid #fb923c;border-radius:10px;padding:8px;box-shadow:0 10px 30px rgba(0,0,0,.6);display:flex;flex-direction:column;gap:5px;max-width:300px';
+        try { const r = anchor?.getBoundingClientRect?.(); if(r) { bar.style.top = (r.bottom + 4) + 'px'; bar.style.left = Math.max(4, Math.min(r.left, window.innerWidth - 316)) + 'px'; } } catch(e) {}
+        Util.addDom('div', { parent:bar, style:'color:#fdba74;font-weight:700;font-size:12px', child:`🤝 PNA — ${player.name || player.uid}` });
+        const pillCss = 'display:block;padding:5px 10px;border-radius:999px;background:rgba(21,128,61,.25);border:1px solid #16a34a;color:#dcfce7;cursor:pointer;font-size:12.5px;text-align:center';
+        const pill = (label, fn) =>
+        {
+            const p = Util.addDom('span', { parent:bar, style:pillCss, child:label });
+            p.addEventListener('click', ev =>
+            {
+                ev.preventDefault(); ev.stopPropagation();
+                if(fn) { fn(); this.ogl.save(); this.applyPnaToGalaxy(); }
+                this.closePnaBar();
+            });
+        };
+        const isP = CmdPNA.hasPlayer(this.ogl, player.name), isA = CmdPNA.hasAlly(this.ogl, allyTag, allyId);
+        if(isP) pill(`Tirar ${player.name} do PNA`, () => CmdPNA.removePlayer(this.ogl, player.name));
+        else pill(`🤝 Marcar jogador ${player.name}`, () => CmdPNA.addPlayer(this.ogl, player.name));
+        if(allyTag || allyId)
+        {
+            if(isA) pill(`Tirar aliança [${allyTag || allyId}] do PNA`, () => { CmdPNA.removeAlly(this.ogl, allyTag); CmdPNA.removeAlly(this.ogl, allyId); });
+            else pill(`🤝 Marcar aliança [${allyTag || allyId}]`, () => { CmdPNA.addAlly(this.ogl, allyTag || allyId); if(allyTag && allyId) CmdPNA.addAlly(this.ogl, allyId); });
+        }
+        pill('Cancelar', null);
+        this._pnaBar = bar;
+        this._pnaBarClose = ev => { if(this._pnaBar && !this._pnaBar.contains(ev.target)) this.closePnaBar(); };
+        setTimeout(() => { if(this._pnaBarClose) document.addEventListener('click', this._pnaBarClose, true); }, 0);
+    }
+
+    closePnaBar()
+    {
+        if(this._pnaBarClose) { try { document.removeEventListener('click', this._pnaBarClose, true); } catch(e) {} this._pnaBarClose = null; }
+        if(this._pnaBar) { this._pnaBar.remove(); this._pnaBar = null; }
+    }
+
     applyPnaToGalaxy()
     {
         const protect = this.ogl.db.huntProtect || { players:{}, allies:{} };
@@ -10407,12 +10491,16 @@ class GalaxyManager extends Manager
             const allyHref = allyCell?.querySelector('a')?.getAttribute('href') || '';
             const allyId = allyHref.match(/(?:allianceId|allyId|id)=(\d+)/i)?.[1] || '';
             const hit = !!(playerId && players[playerId]) || (!!allyId && !!allies[allyId]) || (!!allyTag && Object.values(allies).some(tag => String(tag).toLowerCase() === allyTag.toLowerCase()));
-            row.classList.toggle('dk_pnaRow', hit);
+            const pnaName = (playerId && this.ogl.db.udb?.[playerId]?.name) || row.querySelector('.cellPlayerName [class*="status_abbr"]')?.textContent?.trim() || '';
+            const pnaHit = CmdPNA.check(this.ogl, pnaName, allyTag, allyId); // 404 1.0.55 · o PNA a sério também tingue a linha
+            row.classList.toggle('dk_pnaRow', hit || pnaHit);
             const nameCell = row.querySelector('.cellPlayerName');
             if(nameCell)
             {
                 nameCell.querySelector('.dk_pnaMark')?.remove();
                 if(hit) Util.addDom('span', { class:'dk_pnaMark tooltip', parent:nameCell, title:'Jogador ou aliança protegido por PNA', child:'🛡 PNA' });
+                nameCell.querySelector('.dk_pnaBadge')?.remove();
+                if(pnaHit) { CmdPNA.css(); Util.addDom('span', { class:'dk_pnaBadge', parent:nameCell, child:'🤝 PNA', title:'PNA: espionagem e ataque bloqueados nos painéis do 404' }); }
             }
         });
     }
@@ -26890,6 +26978,12 @@ const CmdGalaxySweep =
 // Os botões do próprio jogo (fora dos painéis do 404) não são afetados.
 // NOTA: a marca 🛡 da vista da Galáxia e os «Protegidos» da caça usam outra lista
 // (huntProtect, por uid) — é outro sistema e não muda.
+// 404 1.0.55: o botão da Galáxia passou a marcar NESTA lista (CmdPNA), como a
+// marcação rápida dos Alvos — antes só mexia no huntProtect e o PNA «a sério»
+// nem via a marca nem era marcado (o botão «perdeu a ação»). E a lista ficou
+// protegida contra apagões: união do pna nas gravações entre separadores
+// (dkMerge), união nos restauros (CmdBackup.restore) e recuperação automática
+// a partir das cópias CmdBackup no arranque (CmdPNA.recover).
 // =====================================================================================
 const CmdPNA =
 {
@@ -27006,6 +27100,41 @@ const CmdPNA =
         return c;
     },
 
+    // 404 1.0.55 · recuperação no arranque: as cópias CmdBackup guardam a base
+    // TODA (a chave principal vai inteira nos values), por isso uma cópia feita
+    // enquanto havia marcações TEM a lista pna lá dentro. Se a base viva tiver
+    // perdido entradas que alguma cópia ainda guarda, elas voltam por união —
+    // nunca se tira nada do que está vivo. (Se nenhuma cópia as apanhou —
+    // marcadas e perdidas entre cópias — não há de onde as recuperar.)
+    async recover(ogl)
+    {
+        if(this._recovered || !ogl?.DBName) return 0;
+        this._recovered = true;
+        let added = 0;
+        try
+        {
+            if(typeof CmdBackup === 'undefined' || !CmdBackup.list) return 0;
+            const live = this.list(ogl);
+            const copies = await CmdBackup.list(ogl.DBName);
+            for(const c of (copies || []))
+            {
+                let db = null;
+                try { db = JSON.parse(c.values?.[ogl.DBName] || '{}'); } catch(e) {}
+                const p = db?.pna;
+                if(!p || typeof p !== 'object') continue;
+                ['players', 'allies'].forEach(sub =>
+                {
+                    const srcSub = p[sub];
+                    if(!srcSub || typeof srcSub !== 'object') return;
+                    Object.entries(srcSub).forEach(([k, v]) => { if(!(k in live[sub])) { live[sub][k] = v; added++; } });
+                });
+            }
+            if(added) { try { ogl.save(); } catch(e) {} console.log(`404 PNA: ${added} entrada(s) recuperada(s) das cópias de segurança`); }
+        }
+        catch(e) { console.warn('404 PNA recover', e); }
+        return added;
+    },
+
     // gestão da lista nas Definições › 🤝 PNA
     settingsUI(ogl, container)
     {
@@ -27024,8 +27153,12 @@ const CmdPNA =
             // aliança e quem era jogador). O × de cada chip continua a tirar.
             const group = (label, values, mk) =>
             {
-                if(!values.length) return;
+                // 404 1.0.55: os grupos aparecem SEMPRE, mesmo vazios (cabeçalho
+                // com a contagem (0) e «— nenhum —») — a consulta existe antes
+                // de haver marcações; antes o grupo só era desenhado quando
+                // já tinha entradas e parecia que a lista não existia.
                 Util.addDom('div', { parent:box, style:'margin-top:6px;font-weight:700;color:#fdba74', child:`${label} (${values.length})` });
+                if(!values.length) { Util.addDom('div', { parent:box, style:'color:#94a3b8;font-size:11.5px;margin:2px 0', child:'— nenhum —' }); return; }
                 const chips = Util.addDom('div', { parent:box, style:'display:flex;flex-wrap:wrap;gap:5px;margin:4px 0 2px' });
                 values.forEach(v => mk(chips, v));
             };
@@ -28890,11 +29023,31 @@ const CmdBackup =
         console.log(`404 Backup: cópia feita (${why}), ${Math.round(JSON.stringify(values).length / 1024)} KB`);
         return copy;
     },
+    // 404 1.0.55: união de duas listas PNA (a atual e a da cópia) — restaurar
+    // nunca apaga pactos: entram as entradas dos dois lados; se a mesma chave
+    // (nome/etiqueta normalizados) existir nos dois, fica o valor da cópia.
+    unionPna(cur, bak)
+    {
+        const u = { players:{}, allies:{} };
+        ['players', 'allies'].forEach(sub => { u[sub] = { ...((cur || {})[sub] || {}), ...((bak || {})[sub] || {}) }; });
+        return u;
+    },
     async restore(ogl, id)
     {
         const copy = (await this.list(ogl.DBName)).find(c => c.id == id);
         if(!copy) throw new Error('cópia não encontrada');
         try { await this.make(ogl, 'antes de restaurar'); } catch(e) {}
+        // 404 1.0.55: antes de escrever a cópia, unir o PNA atual ao PNA da
+        // cópia — restaurar uma cópia antiga (sem as marcações recentes) já
+        // não as apaga. (E a cópia «antes de restaurar» feita aqui em cima
+        // também as guarda, para a recuperação do arranque as poder repor.)
+        try
+        {
+            const curDb = JSON.parse(GM_getValue(ogl.DBName) || '{}');
+            const bakDb = JSON.parse(copy.values[ogl.DBName] || '{}');
+            if(curDb.pna || bakDb.pna) { bakDb.pna = this.unionPna(curDb.pna, bakDb.pna); copy.values[ogl.DBName] = JSON.stringify(bakDb); }
+        }
+        catch(e) {}
         // 404 1.0.54: a chave PTRE (nos values desde a 1.0.54) volta para o
         // localStorage, de onde o arranque a lê — NÃO vai para o GM. Cópias
         // antigas não têm esta entrada: nesse caso a chave atual fica como está.
@@ -29238,11 +29391,17 @@ const CmdVersion =
 {
     LOG:
     [
-        { v:'2.0.5', date:'10/12/2026', changes:
+        { v:'2.0.6', date:'10/12/2026', changes:
         [
-            '🤝 Definições › PNA: a zona de PNA nas Definições passa a mostrar a lista de consulta agrupada — «Alianças» e «Jogadores» em grupos separados, cada um com a sua contagem — para veres num relance com quem tens PNA.',
-            '⏱ Correcção: ligar «Mostrar temporizadores dos planetas» já não faz desaparecer o design da aliança da lista de planetas (a classe do design estava a ser usada como interruptor dos temporizadores), e os temporizadores passam a aparecer logo no arranque, em todas as páginas.',
-            '🔑 Correcção: restaurar uma cópia de definições antigas volta a repor também o código PTRE, e as cópias de segurança feitas a partir desta versão já o incluem.',
+            '🤝 Galáxia: o botão de PNA nas linhas da Galáxia agora marca no PNA a sério — abre a mesma barra de marcação 🤝 dos Alvos, para marcares o jogador e/ou a aliança (antes mexia só na lista antiga dos «Protegidos» e o PNA nunca o via). As linhas da Galáxia passam a mostrar o selo verde «🤝 PNA».',
+            '🛡 Correcção: as marcações PNA já não desaparecem — um separador antigo a gravar, ou o restauro de uma cópia de segurança, podia escrever a lista antiga por cima da nova. Agora a lista é sempre unida (nunca encolhe em gravações nem restauros) e, no arranque, o script recupera as marcações PNA que estiverem nas suas cópias de segurança automáticas.',
+            '👀 Definições › PNA: os grupos da consulta — «Alianças» e «Jogadores» — passam a aparecer sempre, mesmo vazios (com a contagem 0).',
+        ] },
+        { v:'1.0.55', date:'10/12/2026', changes:
+        [
+            '🤝 Correção: o botão PNA na Galáxia voltou a funcionar — e agora marca no PNA a sério (o mesmo das Definições, dos Alvos e da espionagem). Antes ele só mexia noutra lista interna (a marca visual dos «Protegidos» da caça), por isso as marcações feitas na Galáxia não apareciam em lado nenhum nem protegiam ninguém. Ao tocar no 🤝 da linha abre a mesma escolha dos Alvos — marcar/tirar o jogador ou a aliança — e a linha passa a mostrar o selo verde «🤝 PNA».',
+            '🛡 Correção (marcações PNA que desapareciam): a lista podia ser apagada por um separador do jogo aberto antes da marcação — ao gravar, esse separador escrevia a base antiga por cima das marcações novas. A lista passa a ser unida nas gravações entre separadores e nos restauros de cópias (restaurar já não apaga pactos), e no arranque o script recupera das cópias de segurança automáticas as entradas que lá estiverem guardadas. Nota honesta: só volta o que alguma cópia tiver apanhado — marcações perdidas antes de qualquer cópia as conter têm de ser marcadas outra vez.',
+            '👀 Definições › PNA: os grupos «Alianças» e «Jogadores» passam a aparecer sempre, mesmo vazios (com a contagem 0) — a consulta existe antes de marcares alguém.',
         ] },
         { v:'1.0.54', date:'10/12/2026', changes:
         [
