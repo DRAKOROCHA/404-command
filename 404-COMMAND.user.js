@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.2
+// @version         2.0.3
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND: PNA, cartões compactos, setas exteriores e atalhos de frota corrigidos · 1.0.44 (simplificação do painel de espionagem + lembrete «por reciclar» do simulador; 1.0.43 intacta)
@@ -15935,6 +15935,14 @@ class MessageManager extends Manager
             this.summarize(message);
             if(!message.probeOnly) this.statify(message);
         }
+
+        // 404 1.0.52 · lembrete «por reciclar» a partir do relatório REAL: se o
+        // atacante foi ele e ficaram destroços, o trabalho nasce aqui — na
+        // leitura do relatório (Mensagens › Combates ou a recolha automática
+        // em segundo plano, que também passa por este leitor), com os
+        // destroços verdadeiros. Nunca envia nada; uma falha aqui não pode
+        // partir a leitura das mensagens.
+        try { CmdSim.recFromReport(this.ogl, message); } catch(e) {}
     }
 
         loadSpyTable(isOutdated, forceClean)
@@ -23074,6 +23082,65 @@ const CmdSim =
         }
         catch(e) { return 0; }
     },
+    // 404 1.0.52 · lembrete «por reciclar» a partir do relatório de combate REAL
+    // (fecha o buraco da 1.0.44/1.0.50: o trabalho só nascia do «Preencher» do
+    // simulador — um ataque lançado à mão não deixava lembrete nenhum). Quem
+    // chama é o fim de MessageManager.readCombatData, com a mensagem já lida
+    // pelo parser de sempre: isAttacker, coords, date.server (hora da batalha) e
+    // debris = o que FICOU no campo (message.result.debris.remaining — já
+    // líquido do que as Ceifeiras recolheram durante o combate, por isso aqui
+    // reaperRaw é 0 e o resto é o campo inteiro).
+    // Regras: ele é o DEFENSOR → nada; combate só de sondas (probeOnly, o
+    // parser já o marca — ruído de espionagem, o statify também o ignora) →
+    // nada; destroços metal+cristal ≤ 0 → nada; batalha com mais de 72 h →
+    // nada (a mesma validade dos trabalhos). O mesmo relatório nunca cria dois
+    // trabalhos: o id da mensagem fica guardado no trabalho (repId) e uma
+    // segunda leitura é ignorada. Se já houver um trabalho do SIMULADOR para
+    // as mesmas coordenadas com a chegada prevista a ≤ 6 h da batalha, os
+    // números reais SUBSTITUEM os simulados nesse trabalho (merge: fica uma
+    // linha só, com o id original); fora dessa janela vale a regra de sempre
+    // do recAdd (um trabalho por coordenadas, o mais novo ganha). Recicladores
+    // e líquido saem do recPlan (a conta única da 1.0.50, com a capacidade real
+    // do shipMaps); o deutério sai do recFuelFrom a partir de onde os
+    // recicladores estão (recSource) — sem fórmulas paralelas. O attackAt é a
+    // hora da batalha (passado) → a linha nasce no estado «já chegou» (vermelha).
+    // Nada é enviado sozinho; qualquer falha devolve null sem partir nada.
+    recFromReport(ogl, msg)
+    {
+        try
+        {
+            if(!ogl || !msg || !msg.isAttacker || msg.probeOnly || !msg.coords || !msg.id) return null;
+            const metal = Math.max(0, parseInt(msg.debris?.metal) || 0);
+            const crystal = Math.max(0, parseInt(msg.debris?.crystal) || 0);
+            const restRaw = metal + crystal;
+            if(restRaw <= 0) return null;
+            const battleAt = parseInt(msg.date?.server) || 0;
+            if(!battleAt || Date.now() - battleAt > 72 * 3600000) return null;
+            const repId = String(msg.id);
+            const jobs = this.recJobs(ogl);
+            if(jobs.some(j => j.repId && String(j.repId) === repId)) return null; // este relatório já deu trabalho
+            const ratio = ogl.db.options?.msu || '3:2:1';
+            const maps = this.shipMaps(ogl);
+            const fieldMSU = Util.getMSU(metal, crystal, 0, ratio);
+            const plan = this.recPlan({ capacity:maps.capacity, shipSpeed:maps.shipSpeed, shipFuel:maps.shipFuel, distance:0, speedPct:100, ratio }, { fieldRaw:restRaw, reaperRaw:0, fieldMSU, reaperMSU:0 });
+            if(!plan || plan.recyclers <= 0) return null;
+            const src = this.recSource(ogl, plan.recyclers);
+            const fuel = src.best && src.best.n >= plan.recyclers ? (this.recFuelFrom(ogl, src.best.id, msg.coords, plan.recyclers) || 0) : 0;
+            const job = { coords:msg.coords, type:(msg.defenderSpace?.type == 3 || msg.defenderSpace?.type == 'moon') ? 3 : 1, recyclers:plan.recyclers, debris:restRaw, fuel, fieldRaw:restRaw, reaperRaw:0, fieldMSU:Math.round(fieldMSU), reaperMSU:0, netMSU:Math.round(fieldMSU - Util.getMSU(0, 0, fuel, ratio)), originID:src.best?.id || null, flight:0, attackAt:battleAt, src:'report', repId };
+            const WIN = 6 * 3600000;
+            const ix = jobs.findIndex(j => j.coords === job.coords && !j.repId && (j.attackAt == null || Math.abs(j.attackAt - battleAt) <= WIN));
+            if(ix >= 0)
+            {
+                const merged = { ...jobs[ix], ...job, id:jobs[ix].id, at:jobs[ix].at };
+                jobs[ix] = merged;
+                this.recSave(ogl, jobs);
+                return merged;
+            }
+            this.recAdd(ogl, job);
+            return job;
+        }
+        catch(e) { return null; }
+    },
     availableAt(ogl, originID)
     {
         const p = ogl.db.myPlanets[originID] || {};
@@ -24177,7 +24244,8 @@ const CmdDM =
         const tot = keys.reduce((s, k) => s + (+st[k]?.expe?.gain?.dm || 0), 0);
         return { perDay:keys.length ? tot / keys.length : 0, days:keys.length, keys };
     },
-    // 404 1.0.43 · taxa RECENTE (pós-bónus): média dos últimos 2 dias COMPLETOS (o dia de hoje, ainda a meio, fica de fora — a 10/12 só iam 385 MN às 03:38). É esta a taxa que sustenta os vereditos. «scaled» é a estimativa aos slots atuais: os dias recentes foram a 12 slots e o Silver +2 (comprado a 10/12/2026) pôs a conta a 14 — a renda sobe ~na proporção dos slots, se andarem sempre ocupados. O máximo de slots por dia passa a ficar guardado (d.slotsByDay) para as próximas versões deixarem de precisar do 12 fixo.
+    // 404 1.0.43 · taxa RECENTE (pós-bónus): média dos últimos 2 dias COMPLETOS (o dia de hoje, ainda a meio, fica de fora — a 10/12 só iam 385 MN às 03:38). É esta a taxa que sustenta os vereditos.
+    // 404 1.0.52 · a conversão para os slots actuais já NÃO usa o 12 fixo da 1.0.43 (que era a configuração de um jogador concreto: 8 base + Bronze + Ouro). A renda por slot sai dos slots REAIS registados nos dias medidos (d.slotsByDay, guardado desde a 1.0.43); sem registo desses dias, assume-se os slots actuais e marca-se assumed — nunca se assume um pacote concreto.
     recentIncome(ogl, d)
     {
         const st = ogl.db.stats || {};
@@ -24187,8 +24255,15 @@ const CmdDM =
         const tot = keys.reduce((s, k) => s + (+st[k]?.expe?.gain?.dm || 0), 0);
         const perDay = keys.length ? tot / keys.length : 0;
         const cur = d?.exp?.max || null;
-        const scale = (cur && cur > 0) ? cur / 12 : 1;
-        return { perDay, days:keys.length, keys, scaled:perDay * scale, scale, cur, slotsThen:12 };
+        const sbd = {}; Object.entries(d?.slotsByDay || {}).forEach(([k, v]) => sbd[norm(k)] = +v || 0);
+        let slotDays = 0, dmW = 0, nDays = 0;
+        keys.forEach(k => { const s = sbd[norm(k)]; if (s > 0) { slotDays += s; dmW += (+st[k]?.expe?.gain?.dm || 0); nDays++; } });
+        const assumed = nDays == 0;
+        const slotsThen = assumed ? (cur || 0) : slotDays / nDays;
+        const perSlot = assumed ? (cur ? perDay / cur : 0) : (slotDays ? dmW / slotDays : 0);
+        const scaled = cur ? perSlot * cur : perDay;
+        const scale = slotsThen ? (cur || 0) / slotsThen : 1;
+        return { perDay, days:keys.length, keys, scaled, scale, cur, slotsThen, perSlot, assumed, partial: nDays > 0 && nDays < keys.length };
     },
 
     // simula as próximas 13 semanas: renova cada oficial ativo à semana pela ordem de prioridade enquanto houver MN
@@ -24216,28 +24291,263 @@ const CmdDM =
         { tier:'silver', name:'Prata +2', slots:2, price7:30000 },
         { tier:'gold', name:'Ouro +3', slots:3, price7:45000 },
     ],
+    // 404 1.0.52 · vereditos a partir da configuração REAL do jogador (pacotes activos lidos do jogo — activePacks; renda por slot dos dias medidos — recentIncome). Sem âncora no Bronze: se os activos não derem para ler, devolve unknown e o painel diz «não consigo ler os pacotes activos — valores por confirmar» em vez de assumir. «Dá» = a renda recente cobre a melhor taxa de renovação conhecida do pacote (sozinho / depois dos oficiais em pacotes de 3 meses).
     slotVerdicts(ogl, d, P)
     {
-        const incDay = P.inc, incWeek = P.inc * 7;
-        const offWeek = P.weekly3m;
+        const AP = this.activePacks(ogl, d);
+        if (!AP.known) return { unknown:true, AP, rows:[], all:null };
+        const incDay = P.inc;
+        const offDay = P.weekly3m / 7;
+        const perSlot = P.rec?.perSlot || 0;
         const read = d.slotPrices || {};
         const rows = this.SLOT_PACKS.map(p =>
         {
             const r = read[p.tier] || {};
             const price7 = (r.d7 ?? p.price7);
             const price30 = (r.d30 ?? null), price90 = (r.d90 ?? null);
-            const costDay = price7 / 7;
-            return { ...p, price7, price30, price90, costDay,
-                alone: incWeek >= price7, aloneMargin: incDay - costDay,
-                after: (incWeek - offWeek) >= price7, afterMargin: (incDay - offWeek / 7) - costDay,
+            const rate = this.bestRate({ d7:price7, d30:price30, d90:price90 });
+            const costDay = rate ? rate.costDay : price7 / 7;
+            return { ...p, price7, price30, price90, costDay, basis: rate ? rate.basis : '7 d',
+                active: AP.active.includes(p.tier), margGen: p.slots * perSlot,
+                alone: incDay >= costDay, aloneMargin: incDay - costDay,
+                after: (incDay - offDay) >= costDay, afterMargin: (incDay - offDay) - costDay,
                 src7: (r.d7 != null ? 'lido na Loja' : 'confirmado 10/12/2026') };
         });
-        const price7All = rows.reduce((s, r) => s + r.price7, 0);
-        const costDayAll = price7All / 7;
-        const all = { price7:price7All, costDay:costDayAll,
-            alone: incWeek >= price7All, aloneMargin: incDay - costDayAll,
-            after: (incWeek - offWeek) >= price7All, afterMargin: (incDay - offWeek / 7) - costDayAll };
-        return { rows, all };
+        const missing = rows.filter(r => !r.active);
+        const allRows = missing.length ? missing : rows;
+        const costDayAll = allRows.reduce((s, r) => s + r.costDay, 0);
+        const all = { costDay:costDayAll, price7: allRows.reduce((s, r) => s + r.price7, 0), missing: missing.length, slots: allRows.reduce((s, r) => s + r.slots, 0),
+            alone: incDay >= costDayAll, aloneMargin: incDay - costDayAll,
+            after: (incDay - offDay) >= costDayAll, afterMargin: (incDay - offDay) - costDayAll };
+        return { rows, all, AP, perSlot };
+    },
+    // UUIDs dos itens de bónus de recursos de expedição (os mesmos que o núcleo usa em calcExpeditionMax): uuid -> fracção de bónus
+    BOOST_UUID:{ '83e5d5b5e3e6ba16eb73edd6731a25ed1feff8a1':0.1, 'f2f1bf68ded681adf6b45b24a8084b3861a5ce94':0.15, 'd831a85f8f53defc3e51b7551401b21fb98c28ad':0.2, 'fd38bf4fa0e07377c2a18556424eee14a6700654':0.25, '7e05baae79bde905f5b2c89bb881d7ff04e8fa73':0.3, '23c859c9f8b4ea7c562719ac829bfc9799250b33':0.35, 'a5ab323cadd8c172957451f8ddd9950f1c101966':0.4, '6c482898a61fa9ad20e9ce330975f07aa1f76520':0.15, '335efdb763687e956dfe6a330ceddd32f174d753':0.2, '75154767d49fc6867c9d7465a095371993377c88':0.25, 'b9d9a0d57544363a4ac5531fa01f4b0b17256e24':0.3, 'edd5cb7bfed46a64d4351fa6f4ef2076dc305e10':0.35, '505fa6275e34b816d5059e26632dcaa8c18bde9a':0.4, '586b20cfd60ef85c6670b62435ca2f44f1071bd8':0.1, 'e4b33192361f45f4c61691844d0e8ec95fa5a231':0.15, '03ece11ef535f5ef49b203ff50a0466fda5a76e2':0.2, '0049d2538081bea1dc5264a2899a194fe79107f1':0.25, '5e42748915b5cab0ca7fd8e58e842ae9abb12745':0.3, '2466f93d624ef96ffcc9e36f8c953699f525a5eb':0.35, '3876b353a7f99b28520a82df01cd86c31b4cbfe0':0.4, 'be998009fff22d7eea987cf974a25cacc06d330c':0.1, '93eab867affae30157fc660899d9eac7d3b4f971':0.15, '01c49a959ed989bd1b86abf0526f91ac0b716bfe':0.2, '4cfd5bef27f891a1608b0d1e595cf8bf8cb144c0':0.25, '9c069cb845b9225f9bb191f15d4f6abb0e7e144e':0.3, '1b709fc34003e171528ec345430cbb2e3aa090e5':0.35, 'b0f6477d68c9683170cb8d32be2df1177669c5a0':0.4 },
+    // melhor taxa de renovação conhecida: menor custo/dia entre as durações com preço lido/confirmado
+    bestRate(prices)
+    {
+        let best = null;
+        [['d7', 7, '7 d'], ['d30', 30, '30 d'], ['d90', 90, '90 d']].forEach(([k, days, label]) =>
+        {
+            const p = prices?.[k];
+            if (p != null && p > 0) { const c = p / days; if (!best || c < best.costDay) best = { costDay:c, basis:label, price:p }; }
+        });
+        return best;
+    },
+    parseShopPrice(t)
+    {
+        const m = String(t).match(/([\d]{1,3}(?:[.\s]\d{3})+|[\d]+(?:[.,]\d+)?)\s*([Kk])?\s*MN/);
+        if (!m) return null;
+        let v = parseFloat(m[1].replace(/[.\s]/g, '').replace(',', '.'));
+        if (isNaN(v)) return null;
+        if (m[2]) v *= 1000;
+        return Math.round(v);
+    },
+    // 404 1.0.52 · lê os preços dos itens de expedição no DOM da Loja (só leitura): bónus de recursos (+X%), Turbo e Computador. Guarda em d.itemPrices por chave (boost10, turbo, computer) e duração; nunca adivinha preços.
+    readShopItemPrices(doc, d)
+    {
+        if (!d.itemPrices) d.itemPrices = {};
+        let found = 0;
+        const nodes = Array.from(doc.querySelectorAll('body *')).filter(el => el.children.length == 0 && /Expedi/i.test(el.textContent || '') && (/\+[\d]+\s?%/.test(el.textContent || '') || /Turbo/i.test(el.textContent || '') || /Computador/i.test(el.textContent || '')));
+        for (const el of nodes)
+        {
+            const t = el.textContent || '';
+            if (/Slots/i.test(t)) continue;
+            let key = null;
+            const pm = t.match(/\+\s?(\d{1,2})\s?%/);
+            if (/Turbo/i.test(t)) key = 'turbo';
+            else if (/Computador/i.test(t)) key = 'computer';
+            else if (pm) key = 'boost' + (+pm[1]);
+            if (!key) continue;
+            let tile = el, depth = 0;
+            while (tile && depth < 6) { tile = tile.parentElement; depth++; if (tile && /7d|30d|90d/.test(tile.textContent || '')) break; }
+            if (!tile) continue;
+            const txt = tile.textContent || '';
+            const dur = (txt.match(/\b(7d|30d|90d)\b/) || [null, null])[1];
+            const price = this.parseShopPrice(txt);
+            if (!dur || price == null) continue;
+            const kk = { '7d':'d7', '30d':'d30', '90d':'d90' }[dur];
+            if (!d.itemPrices[key]) d.itemPrices[key] = {};
+            if (d.itemPrices[key][kk] !== price) { d.itemPrices[key][kk] = price; found++; }
+        }
+        return found;
+    },
+    // 404 1.0.52 · lê a barra de itens activos do jogo (#buffBar — a mesma que o núcleo lê na Visão Geral): pacotes de slots, bónus de recursos, Turbo e Computador, com o tempo restante quando o jogo o mostra. Fotografia completa: o que não aparece na barra não está activo. Só leitura.
+    readBuffBar(doc, d)
+    {
+        const bar = doc.querySelector('#buffBar');
+        if (!bar) return false;
+        const slotPacks = {}, items = {};
+        const dur = t =>
+        {
+            t = String(t);
+            let m = t.match(/(\d+)\s*d\s*(?:(\d+)\s*h)?/); if (m) return Date.now() + ((+m[1]) * 86400 + (+(m[2] || 0)) * 3600) * 1000;
+            m = t.match(/(\d+):(\d{2}):(\d{2})/); if (m) return Date.now() + ((+m[1]) * 3600 + (+m[2]) * 60 + (+m[3])) * 1000;
+            m = t.match(/(\d+)\s*h\s*(?:(\d+)\s*m)?/); if (m) return Date.now() + ((+m[1]) * 3600 + (+(m[2] || 0)) * 60) * 1000;
+            return null;
+        };
+        bar.querySelectorAll('[data-uuid]').forEach(el =>
+        {
+            const uuid = el.dataset?.uuid || el.getAttribute?.('data-uuid') || '';
+            const own = [el.getAttribute?.('title') || '', el.getAttribute?.('data-title') || '', el.querySelector?.('img')?.getAttribute?.('alt') || '', el.textContent || ''].join(' ');
+            let txt = own, up = el.parentElement, hops = 0;
+            while (up && hops < 2) { txt += ' ' + (up.textContent || ''); up = up.parentElement; hops++; }
+            const until = dur(own) ?? dur(txt);
+            const sm = own.match(/Slots de Expedição\s+(Bronze|Prata|Ouro)/i) || own.match(/Expedition Slots?\s+(Bronze|Silver|Gold)/i) || txt.match(/Slots de Expedição\s+(Bronze|Prata|Ouro)/i);
+            if (sm) { const tier = { bronze:'bronze', prata:'silver', silver:'silver', ouro:'gold', gold:'gold' }[sm[1].toLowerCase()]; slotPacks[tier] = { until }; return; }
+            if (this.BOOST_UUID[uuid] != null) { items.boost = { pct:Math.round(this.BOOST_UUID[uuid] * 100), until }; return; }
+            const pm = own.match(/\+\s?(\d{1,2})\s?%/);
+            if (pm && /Expedi/i.test(own) && !/Turbo|Computador/i.test(own)) { items.boost = { pct:+pm[1], until }; return; }
+            if (/Turbo/i.test(own) && /Expedi/i.test(own)) { items.turbo = { until }; return; }
+            if (/Computador/i.test(own) && /Expedi/i.test(own)) { items.computer = { until }; return; }
+        });
+        d.actives = { time:Date.now(), slotPacks, items };
+        return true;
+    },
+    // 404 1.0.52 · mantém d.actives fresco: lê a #buffBar da página actual ou, no máximo de 4 em 4 min, busca a Visão Geral (como o refreshExp faz com os Movimentos). Só leitura.
+    async refreshActives(ogl, d)
+    {
+        try { if (document.querySelector('#buffBar')) { this.readBuffBar(document, d); return; } } catch(e) {}
+        const last = +(GM_getValue(`${ogl.DBName}_dkdmActLock`) || 0);
+        if (Date.now() - last < 4 * 60000) return;
+        GM_setValue(`${ogl.DBName}_dkdmActLock`, Date.now());
+        try
+        {
+            const doc = new DOMParser().parseFromString(await fetch('/game/index.php?page=ingame&component=overview', { credentials:'same-origin' }).then(r => r.text()), 'text/html');
+            this.readBuffBar(doc, d);
+        }
+        catch(e) { console.warn('404 MN activos', e); }
+    },
+    // 404 1.0.52 · slots SEM pacotes: Astrofísica (⌊√nível⌋) + classe Descobridor (+2) + Almirante activo (+1). Devolve null se faltar alguma peça — sem base não há como derivar os pacotes dos slots.
+    slotBase(ogl, d)
+    {
+        let astro = null;
+        Object.values(ogl.db.myPlanets || {}).forEach(p => { if (p && p[124] !== undefined) astro = Math.max(astro || 0, parseInt(p[124]) || 0); });
+        if (astro == null) { const cp = parseInt(ogl.currentPlanet?.obj?.[124]); if (!isNaN(cp)) astro = cp; }
+        const cls = Number(ogl.account?.class);
+        if (astro == null || !(cls >= 1 && cls <= 3)) return null;
+        const astroSlots = Math.floor(Math.sqrt(astro));
+        const classBonus = cls == 3 ? 2 : 0;
+        const admiralBonus = (d.off?.admiral || 0) > Date.now() ? 1 : 0;
+        return { base: astroSlots + classBonus + admiralBonus, astro, astroSlots, classBonus, admiralBonus };
+    },
+    // 404 1.0.52 · pacotes de slots REALMENTE activos DESTE jogador: cruza a fotografia da #buffBar (d.actives) com a aritmética dos slots (actuais − base). Combinações de +0..+6: todas únicas excepto +3 (Ouro OU Bronze+Prata — resolve-se pela barra). Se as fontes discordarem ou faltar alguma, known=false: o painel diz que não consegue ler em vez de assumir o Bronze (ou qualquer outro).
+    activePacks(ogl, d)
+    {
+        const now = Date.now();
+        const cur = d?.exp?.max || null;
+        const snap = (d.actives && now - (d.actives.time || 0) < 24 * 3600000) ? d.actives : null;
+        const buffSet = {};
+        if (snap) Object.entries(snap.slotPacks || {}).forEach(([t, v]) => { if (!v || v.until == null || v.until > now) buffSet[t] = true; });
+        const buffList = Object.keys(buffSet).sort();
+        if (!cur) return { known:false, reason:'slots actuais por ler', cur, buffSet };
+        const B = this.slotBase(ogl, d);
+        if (!B) return { known:false, reason:'base de slots por ler (Astrofísica/classe)', cur, buffSet };
+        const packSlots = cur - B.base;
+        const COMBOS = { 0:[], 1:['bronze'], 2:['silver'], 3:null, 4:['bronze', 'gold'], 5:['silver', 'gold'], 6:['bronze', 'silver', 'gold'] };
+        if (!(packSlots in COMBOS)) return { known:false, reason:'conta de slots impossível (+' + packSlots + ')', cur, packSlots, buffSet };
+        let set = COMBOS[packSlots];
+        if (set === null)
+        {
+            const bs = buffList.join('+');
+            if (bs === 'gold') set = ['gold'];
+            else if (bs === 'bronze+silver') set = ['bronze', 'silver'];
+            else return { known:false, reason:'+3 ambíguo (Ouro ou Bronze+Prata) e a barra não resolveu', cur, packSlots, buffSet };
+        }
+        if (snap && buffList.join('+') !== [...set].sort().join('+')) return { known:false, reason:'a barra e a conta de slots discordam — abre a Visão Geral e volta ao painel', cur, packSlots, buffSet };
+        return { known:true, active:[...set].sort(), packSlots, cur, base:B.base };
+    },
+    itemsState(d)
+    {
+        const now = Date.now();
+        const snap = (d.actives && now - (d.actives.time || 0) < 24 * 3600000) ? d.actives : null;
+        if (!snap) return { known:false, items:{} };
+        const items = {};
+        Object.entries(snap.items || {}).forEach(([k, v]) => { if (v && (v.until == null || v.until > now)) items[k] = v; });
+        return { known:true, items };
+    },
+    // 404 1.0.52 · TODOS os compromissos recorrentes de MN DESTE jogador (só os dele): oficiais recrutados + pacotes de slots activos + itens de expedição activos, cada um ao custo/dia da melhor taxa de renovação conhecida (oficiais: pacotes de 3 meses; pacotes/itens: duração mais barata por dia já lida na Loja). Quem gera MN (pacotes = mais expedições; bónus = +% da renda) entra com o que gera antes do custo. Prioridade: custo líquido (custo − gera), com os oficiais a manterem entre si a ordem PRIO; a linha de corte cai onde o acumulado deixa de caber na renda recente (pós-bónus). Preço por ler = fora do total, assinalado — nunca adivinhado.
+    commitments(ogl, d, P)
+    {
+        const now = Date.now();
+        const inc = P.inc || 0;
+        const perSlot = P.rec?.perSlot || 0;
+        const AP = this.activePacks(ogl, d);
+        const IS = this.itemsState(d);
+        const rows = [];
+        this.PRIO.forEach((k, i) => { if ((d.off?.[k] || 0) > now) rows.push({ id:'off_' + k, fam:'Oficiais', name:this.OFF[k][0], cost:this.OFF[k][2] / 91, basis:'pacote 3 meses', gen:0, officer:true, prio:i }); });
+        let genPacks = 0;
+        if (AP.known) AP.active.forEach(tier =>
+        {
+            const p = this.SLOT_PACKS.find(x => x.tier === tier); if (!p) return;
+            const r = (d.slotPrices || {})[tier] || {};
+            const rate = this.bestRate({ d7:(r.d7 ?? p.price7), d30:r.d30, d90:r.d90 });
+            const gen = p.slots * perSlot; genPacks += gen;
+            rows.push({ id:'pack_' + tier, fam:'Slots extra', name:p.name, cost: rate ? rate.costDay : null, basis: rate ? rate.basis : '—', gen, officer:false });
+        });
+        let genBoost = 0;
+        if (IS.known) Object.entries(IS.items).forEach(([k, v]) =>
+        {
+            if (k === 'boost')
+            {
+                const pct = v.pct || 0;
+                const prices = { ...((d.itemPrices || {})['boost' + pct] || {}) };
+                if (pct === 10 && prices.d7 == null) prices.d7 = 75000; // confirmado na Loja a 10/12/2026
+                const rate = this.bestRate(prices);
+                genBoost = (inc - genPacks) * (pct / (100 + pct));
+                rows.push({ id:'item_boost', fam:'Itens de expedição', name:`Bónus de recursos de expedição +${pct}%`, cost: rate ? rate.costDay : null, basis: rate ? rate.basis : '—', gen:genBoost, officer:false, note:'gera +% da renda das expedições' });
+            }
+            else if (k === 'turbo') { const rate = this.bestRate((d.itemPrices || {}).turbo || {}); rows.push({ id:'item_turbo', fam:'Itens de expedição', name:'Turbo para Expedições', cost: rate ? rate.costDay : null, basis: rate ? rate.basis : '—', gen:0, officer:false, note:'viagens mais curtas — sem renda directa contada' }); }
+            else if (k === 'computer') { const rate = this.bestRate((d.itemPrices || {}).computer || {}); rows.push({ id:'item_computer', fam:'Itens de expedição', name:'Computador para Expedições', cost: rate ? rate.costDay : null, basis: rate ? rate.basis : '—', gen:0, officer:false, note:'efeito não convertido em MN/dia' }); }
+        });
+        const totalGen = genPacks + genBoost;
+        const incBase = inc - totalGen;
+        const priced = rows.filter(r => r.cost != null);
+        const totalCost = priced.reduce((s, r) => s + r.cost, 0);
+        const covers = totalCost <= inc;
+        const net = r => (r.cost ?? 1e18) - (r.gen || 0);
+        const offs = rows.filter(r => r.officer).sort((a, b) => a.prio - b.prio);
+        const rest = rows.filter(r => !r.officer).sort((a, b) => net(a) - net(b));
+        const ranked = [];
+        let i = 0, j = 0;
+        while (i < offs.length || j < rest.length) { if (j >= rest.length || (i < offs.length && net(offs[i]) <= net(rest[j]))) ranked.push(offs[i++]); else ranked.push(rest[j++]); }
+        let cumCost = 0, cumGen = 0, cutIndex = -1;
+        ranked.forEach((r, idx) =>
+        {
+            if (r.cost == null) { r.keep = null; return; }
+            if (cutIndex >= 0) { r.keep = false; return; }
+            if (cumCost + r.cost <= incBase + cumGen + (r.gen || 0)) { cumCost += r.cost; cumGen += (r.gen || 0); r.keep = true; }
+            else { cutIndex = idx; r.keep = false; }
+        });
+        if (covers) { cutIndex = -1; ranked.forEach(r => { if (r.cost != null) r.keep = true; }); }
+        const kept = ranked.filter(r => r.keep === true), dropped = ranked.filter(r => r.keep === false);
+        const allFive = this.PRIO.every(k => (d.off?.[k] || 0) > now);
+        const allFiveNote = allFive && dropped.some(r => r.officer);
+        return { rows, ranked, kept, dropped, cutIndex, totalCost, totalGen, incBase, inc, covers, leftover: inc - totalCost, shortfall: totalCost - inc,
+            packsKnown: AP.known, itemsKnown: IS.known, AP, IS, partial: rows.some(r => r.cost == null), allFiveNote };
+    },
+    commitmentsHtml(CM)
+    {
+        const f = n => this.fmt(n);
+        const verdictLine = CM.covers
+            ? `<div class="dk_dmNote" style="font-size:13.5px">✔ <b class="dk_dmGood">A renda recente (${f(CM.inc)}/dia) cobre todos os compromissos (${f(CM.totalCost)}/dia): sobram ${f(CM.leftover)}/dia.</b></div>`
+            : `<div class="dk_dmNote" style="font-size:13.5px">✖ <b class="dk_dmBad">A renda recente (${f(CM.inc)}/dia) NÃO cobre os compromissos (${f(CM.totalCost)}/dia): faltam ${f(CM.shortfall)}/dia.</b> Ordem de prioridade em baixo — a linha de corte marca onde a renda acaba.</div>`;
+        const rowsHtml = [];
+        CM.ranked.forEach((r, idx) =>
+        {
+            if (!CM.covers && CM.cutIndex === idx) rowsHtml.push(`<tr><td colspan="6" style="color:#f87171;font-weight:700;border-top:2px dashed #f87171">✂ linha de corte — daqui para baixo já não cabe na renda</td></tr>`);
+            const net = r.cost == null ? null : r.cost - (r.gen || 0);
+            rowsHtml.push(`<tr><td>${idx + 1}</td><td><b>${r.name}</b><br><small class="dk_dmNote">${r.fam}${r.note ? ' · ' + r.note : ''}</small></td><td class="r">${r.cost == null ? 'por ler na Loja' : f(r.cost) + '<br><small class="dk_dmNote">' + r.basis + '</small>'}</td><td class="r">${r.gen ? f(r.gen) : '—'}</td><td class="r">${net == null ? '—' : f(net)}</td><td>${r.keep === null ? '<span class="dk_dmWarn">?</span>' : r.keep ? '<span class="dk_dmGood">manter</span>' : '<span class="dk_dmBad">cortar</span>'}</td></tr>`);
+        });
+        const warns = [];
+        if (!CM.packsKnown) warns.push(`⚠ Não consegui ler os pacotes de slots activos (${CM.AP.reason || 'leitura indisponível'}) — não entram nestas contas.`);
+        if (!CM.itemsKnown) warns.push('⚠ Não consegui ler os itens de expedição activos (sem leitura recente da barra de itens) — não entram nestas contas.');
+        if (CM.partial) warns.push('⚠ Há compromissos activos com o preço por ler na Loja — estão fora do total.');
+        if (CM.allFiveNote) warns.push('⚠ Tens os 5 oficiais activos: cortar um oficial faz perder o bónus dos 5 (+2% minas, +1 frota).');
+        return `<h3>Compromissos recorrentes (os teus activos)</h3>
+            ${verdictLine}
+            <div style="overflow-x:auto"><table class="dk_dmT"><tr><th>#</th><th>Compromisso</th><th class="r">Custo/dia</th><th class="r">Gera/dia</th><th class="r">Líquido/dia</th><th>Manter?</th></tr>${rowsHtml.join('')}</table></div>
+            <div class="dk_dmNote">Regra da ordem: pelo custo líquido (custo − o que gera); os oficiais mantêm entre si a ordem de prioridade de sempre. Custos/dia à melhor taxa de renovação conhecida: oficiais em pacotes de 3 meses; pacotes e itens à duração mais barata por dia já lida na Loja. Só entram os activos DESTE jogador, lidos do jogo — nada da aliança, nada assumido.${warns.length ? '<br>' + warns.join('<br>') : ''}</div>`;
     },
     // 404 1.0.43 · lê os preços dos pacotes de slots no DOM da Loja (só leitura). Corre quando a Loja está aberta: cada mosaico «Slots de Expedição Bronze/Prata/Ouro» traz o distintivo de duração (7d/30d/90d) e o preço («30K MN» ou «30.000 MN»). Junta-se ao que já estava guardado em d.slotPrices; nunca se escreve um preço adivinhado. A Loja tem paginação — só se lê a página aberta (os slots estão em «tudo», pág. 7).
     readShopPrices(doc, d)
@@ -24370,6 +24680,8 @@ const CmdDM =
         // 404 1.0.43 · máximo de slots por dia (para as próximas versões escalarem a renda recente com dados, sem o 12 fixo) e leitura dos preços dos slots na Loja
         if (d.exp?.max) { d.slotsByDay = d.slotsByDay || {}; d.slotsByDay[this.day()] = d.exp.max; Object.keys(d.slotsByDay).sort((a, b) => new Date(b) - new Date(a)).slice(30).forEach(x => delete d.slotsByDay[x]); }
         if (/component=shop/.test(location.href)) { try { this.readShopPrices(document, d); } catch(e) { console.warn('404 MN loja', e); } }
+        if (/component=shop/.test(location.href)) { try { this.readShopItemPrices(document, d); } catch(e) { console.warn('404 MN loja itens', e); } }
+        await this.refreshActives(ogl, d);
         this.save(ogl, d);
         this.alerts(ogl, d);
     },
@@ -24401,6 +24713,7 @@ const CmdDM =
         const d = this.data || this.load(ogl);
         const P = this.plan(ogl, d);
         const SV = this.slotVerdicts(ogl, d, P);
+        const CM = this.commitments(ogl, d, P);
         const now = Date.now();
         const f = n => this.fmt(n);
         const verdict = (ok, margin) => ok ? `<span class="dk_dmGood">dá</span><br><small>sobram ${f(margin)}/dia</small>` : `<span class="dk_dmBad">não dá</span><br><small>faltam ${f(-margin)}/dia</small>`;
@@ -24430,11 +24743,12 @@ const CmdDM =
             <h3>Oficiais (por ordem de prioridade)</h3>
             <div style="overflow-x:auto"><table class="dk_dmT"><tr><th>Oficial</th><th>Estado</th><th class="r">1 semana</th><th class="r">3 meses</th><th>Com a MN que entra</th></tr>${rows}</table></div>
             <div class="dk_dmNote">"Manter" = o que a MN das expedições paga sozinha em pacotes de 3 meses (${f(P.keepCost)}/semana), com a renda RECENTE (pós-bónus, ${f(P.inc)}/dia aos ${P.rec.cur || '?'} slots). A média de 5 dias (${f(P.inc5.perDay)}/dia) inclui os dias de bónus da semana passada e NÃO serve para dizer se algo se paga daqui para a frente. Os 3 meses saem 23% mais baratos por semana do que 13 renovações semanais. O bónus dos 5 oficiais (+2% minas, +1 frota) só existe com todos ativos.</div>
+            ${this.commitmentsHtml(CM)}
             <h3>Pacotes de slots de expedição</h3>
-            <div style="overflow-x:auto"><table class="dk_dmT"><tr><th>Pacote</th><th class="r">Preço 7 d</th><th class="r">Por dia</th><th class="r">30 d</th><th class="r">90 d</th><th>Dá sozinho?</th><th>Depois dos oficiais?</th></tr>
-                ${SV.rows.map(r => `<tr><td><b>${r.name}</b><br><small class="dk_dmNote">${r.src7}</small></td><td class="r">${f(r.price7)}</td><td class="r">${f(r.costDay)}</td><td class="r">${r.price30 != null ? f(r.price30) : '—'}</td><td class="r">${r.price90 != null ? f(r.price90) : '—'}</td><td>${verdict(r.alone, r.aloneMargin)}</td><td>${verdict(r.after, r.afterMargin)}</td></tr>`).join('')}
-                <tr><td><b>Todos (+6 slots)</b><br><small class="dk_dmNote">Bronze + Prata + Ouro</small></td><td class="r">${f(SV.all.price7)}</td><td class="r">${f(SV.all.costDay)}</td><td class="r">—</td><td class="r">—</td><td>${verdict(SV.all.alone, SV.all.aloneMargin)}</td><td>${verdict(SV.all.after, SV.all.afterMargin)}</td></tr></table></div>
-            <div class="dk_dmNote">Vereditos com a renda RECENTE (${f(P.inc)}/dia, ${this.fmtKeys(P.rec.keys)}): «Dá sozinho?» compara o preço com a renda das expedições; «Depois dos oficiais?» tira primeiro os oficiais em pacotes de 3 meses (${f(P.weekly3m)}/semana ≈ ${f(P.weekly3m / 7)}/dia). A renda recente foi medida a 12 slots — aos ${P.rec.cur || '?'} slots atuais a estimativa é ×${P.rec.scale ? P.rec.scale.toFixed(2).replace('.', ',') : '—'}, se os slots andarem sempre ocupados. Preços de 30 e 90 dias: o 404 lê-os da Loja quando a abres (estão em «tudo», pág. 7) — «—» enquanto não forem lidos.</div>
+            ${SV.unknown ? `<div class="dk_dmNote" style="color:#fb923c;font-weight:700">⚠ Não consigo ler os pacotes activos — valores por confirmar (${SV.AP.reason || 'leitura indisponível'}). Abre a Visão Geral (é lá que a barra de itens activos se lê) e volta a abrir o painel.</div>` : `<div style="overflow-x:auto"><table class="dk_dmT"><tr><th>Pacote</th><th class="r">Preço 7 d</th><th class="r">Por dia</th><th class="r">30 d</th><th class="r">90 d</th><th>Dá sozinho?</th><th>Depois dos oficiais?</th></tr>
+                ${SV.rows.map(r => `<tr><td><b>${r.name}</b> ${r.active ? '<span class="dk_dmGood">✓ activo</span>' : '<span class="dk_dmNote">não activo</span>'}<br><small class="dk_dmNote">${r.src7} · os +${r.slots} slots rendem ≈ ${f(r.margGen)}/dia de MN</small></td><td class="r">${f(r.price7)}</td><td class="r">${f(r.costDay)}<br><small class="dk_dmNote">${r.basis}</small></td><td class="r">${r.price30 != null ? f(r.price30) : '—'}</td><td class="r">${r.price90 != null ? f(r.price90) : '—'}</td><td>${verdict(r.alone, r.aloneMargin)}</td><td>${verdict(r.after, r.afterMargin)}</td></tr>`).join('')}
+                <tr><td><b>${SV.all.missing ? `Em falta (+${SV.all.slots} slots)` : `Todos (+${SV.all.slots} slots)`}</b><br><small class="dk_dmNote">${SV.all.missing ? 'os pacotes que ainda não tens' : 'renovar os que tens'}</small></td><td class="r">${f(SV.all.price7)}</td><td class="r">${f(SV.all.costDay)}</td><td class="r">—</td><td class="r">—</td><td>${verdict(SV.all.alone, SV.all.aloneMargin)}</td><td>${verdict(SV.all.after, SV.all.afterMargin)}</td></tr></table></div>
+            <div class="dk_dmNote">Vereditos com a renda RECENTE (${f(P.inc)}/dia, ${this.fmtKeys(P.rec.keys)}), calculada dos TEUS slots: medida a ${P.rec.slotsThen ? (+P.rec.slotsThen).toFixed(1).replace('.', ',') : '—'} slots${P.rec.assumed ? ' (sem registo desses dias: assumi os slots actuais)' : ' (registados pelo 404)'} e posta aos ${P.rec.cur || '—'} actuais — sem assumir pacote nenhum. «Dá sozinho?» compara a melhor taxa de renovação do pacote com a renda; «Depois dos oficiais?» tira primeiro os oficiais em pacotes de 3 meses (${f(P.weekly3m)}/semana ≈ ${f(P.weekly3m / 7)}/dia). Pacotes activos lidos do jogo: ${SV.AP.active.length ? SV.AP.active.map(t => this.SLOT_PACKS.find(p => p.tier === t)?.name || t).join(', ') : 'nenhum'}. Preços de 30 e 90 dias: o 404 lê-os da Loja quando a abres (estão em «tudo», pág. 7) — «—» enquanto não forem lidos.</div>`}
             <h3>Últimos dias</h3>
             <div style="overflow-x:auto"><table class="dk_dmT"><tr><th>Dia</th><th class="r">MN encontrada</th><th class="r">Expedições</th><th class="r">Saldo no fim</th></tr>
                 ${days.map(k => `<tr><td>${k.split('-').reverse().slice(0, 2).join('/')}</td><td class="r">${f(st[k]?.expe?.gain?.dm)}</td><td class="r">${f(st[k]?.expe?.count)}</td><td class="r">${f(d.bal[k]?.last)}</td></tr>`).join('')}</table></div>
@@ -28847,10 +29161,16 @@ const CmdVersion =
 {
     LOG:
     [
-        { v:'2.0.2', date:'10/12/2026', changes:
+        { v:'2.0.3', date:'10/12/2026', changes:
         [
-            'O selo da versão voltou a ficar centrado no menu, como estava antes (correcção da 1.0.51).',
-            'Inclui tudo da 2.0.1: a conta da reciclagem completa e visível.',
+            '♻ O lembrete «Por reciclar» agora também nasce sozinho dos teus relatórios de combate reais — já não precisas de passar pelo simulador: usa os destroços verdadeiros que ficaram no relatório (recicladores exactos e o deutério da viagem) e, se já existir um lembrete do simulador para o mesmo alvo, os dois fundem-se e os números reais ganham.',
+            '💎 O painel de Matéria Negra soma agora todos os teus compromissos recorrentes de MN — oficiais recrutados, itens de expedição activos e pacotes de slots extra activos — e compara com a MN que apanhas nas expedições: diz se chega para tudo e, se não chegar, quais deves manter primeiro. Cada jogador vê só os seus activos, lidos do jogo; nada é assumido.',
+        ] },
+        { v:'1.0.52', date:'10/12/2026', changes:
+        [
+            '♻ O lembrete «Por reciclar» já não depende do simulador: quando um relatório de combate teu é lido (ao abrires as Mensagens ou na recolha automática em segundo plano) e ficaram destroços, o lembrete nasce sozinho com os números REAIS do relatório — os recicladores exactos para os destroços que ficaram (já líquidos do que as Ceifeiras trouxeram durante o combate) e o deutério da viagem. Se já houver um lembrete do simulador para esse alvo, os números reais substituem os simulados na mesma linha.',
+            '💎 Painel Matéria Negra, refeito à tua maneira: nova secção «Compromissos recorrentes» que soma TODOS os teus custos de MN — oficiais recrutados, itens de expedição activos e pacotes de slots activos, lidos do jogo (cada jogador vê só os seus) — e compara com a renda recente das expedições: diz se cobre tudo e quanto sobra, ou quanto falta e a ordem de prioridade para manter/cortar, com linha de corte (quem gera MN conta com o que gera antes do custo; os oficiais mantêm a ordem de prioridade e cortar um pode tirar o bónus dos 5).',
+            '💎 A tabela de pacotes deixa de assumir o Bronze (substitui a correcção estreita anterior): os vereditos usam os pacotes que TU tens activos e os teus slots reais — a renda por slot sai dos slots registados nos dias medidos, sem o 12 fixo. Se não der para ler os activos, o painel diz «não consigo ler os pacotes activos — valores por confirmar» em vez de assumir.',
         ] },
         { v:'1.0.51', date:'10/12/2026', changes:
         [
