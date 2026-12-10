@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.3
+// @version         2.0.4
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND: PNA, cartões compactos, setas exteriores e atalhos de frota corrigidos · 1.0.44 (simplificação do painel de espionagem + lembrete «por reciclar» do simulador; 1.0.43 intacta)
@@ -1175,6 +1175,20 @@ class OGLight
 
     init(cache)
     {
+        // 404 1.0.53: páginas standalone (page=standalone — ex.: o simulador de combate
+        // do jogo aberto em página própria, combatsim) não têm NADA do layout normal:
+        // sem #planetList, #menuTable, #links, #siteFooter, #bar nem #pageContent.
+        // O init e os gestores assumem esse layout e rebentavam logo no DomManager
+        // (banner «404 COMMAND parou (init)»). Não há nenhuma função do 404 para
+        // essas páginas (o simulador do 404 é um painel nas páginas normais), por
+        // isso aqui o 404 fica quieto — sem erro e sem banner. Os erros genuínos
+        // nas páginas normais continuam a ir para o cmdShowError como até aqui.
+        if(new URLSearchParams(window.location.search).get('page') === 'standalone')
+        {
+            console.info('404: página standalone, a interface não arranca aqui');
+            return;
+        }
+
         document.body.classList.add('oglight');
 
         this.id = GM_getValue('ogl_id') || false;
@@ -2817,6 +2831,8 @@ class DomManager extends Manager
         this.loadBase();
         this.loadFleet();
 
+        if(this.noBase) return; // 404 1.0.53: sem o layout base, o resto é decoração desse layout
+
         this.updateRecap();
         this.updateLeftMenu();
         this.updateFooter();
@@ -2843,6 +2859,15 @@ class DomManager extends Manager
         this.footer = document.querySelector('#siteFooter .fright');
         this.mainClock = document.querySelector('#bar .OGameClock');
         this.countColonies = document.querySelector('#countColonies');
+
+        // 404 1.0.53: sem #planetList não há layout base (página standalone ou
+        // layout parcial): nada do que se segue se aplica — marcar e sair sem
+        // erro, em vez de rebentar no .classList de um elemento que não existe.
+        if(!this.planetList)
+        {
+            this.noBase = true;
+            return;
+        }
 
         if(!this.ogl.db.options.displayPlanetTimers)
         {
@@ -2967,6 +2992,8 @@ class DomManager extends Manager
 
     updateRecap(data)
     {
+        if(!this.recap) return; // 404 1.0.53: sem layout base, não há recap
+
         const fragment = document.createDocumentFragment();
 
         ['metal', 'crystal', 'deut', 'msu'].forEach(resource =>
@@ -2981,6 +3008,8 @@ class DomManager extends Manager
 
     updateLeftMenu()
     {
+        if(!this.leftMenu) return; // 404 1.0.53: sem layout base, não há menu
+
         const version = oglVersion;
         const fragment = document.createDocumentFragment();
 
@@ -3053,6 +3082,8 @@ class DomManager extends Manager
 
     updateFooter()
     {
+        if(!this.footer) return; // 404 1.0.53: sem layout base, não há rodapé
+
         const lang = ['fr', 'de', 'en', 'es', 'pl', 'it', 'ru', 'ar', 'mx', 'tr', 'fi', 'tw', 'gr', 'br', 'nl',
         'hr', 'sk', 'cz', 'ro', 'us', 'pt', 'dk', 'no', 'se', 'si', 'hu', 'jp', 'ba'].indexOf(this.ogl.server.lang);
 
@@ -3093,6 +3124,8 @@ class DomManager extends Manager
 
     updatePing()
     {
+        if(!this.ping) return; // 404 1.0.53: o ping só existe depois do updateTop
+
         if(performance.getEntriesByType)
         {
             const navigation = performance.getEntriesByType('navigation')[0];
@@ -29161,10 +29194,13 @@ const CmdVersion =
 {
     LOG:
     [
-        { v:'2.0.3', date:'10/12/2026', changes:
+        { v:'2.0.4', date:'10/12/2026', changes:
         [
-            '♻ O lembrete «Por reciclar» agora também nasce sozinho dos teus relatórios de combate reais — já não precisas de passar pelo simulador: usa os destroços verdadeiros que ficaram no relatório (recicladores exactos e o deutério da viagem) e, se já existir um lembrete do simulador para o mesmo alvo, os dois fundem-se e os números reais ganham.',
-            '💎 O painel de Matéria Negra soma agora todos os teus compromissos recorrentes de MN — oficiais recrutados, itens de expedição activos e pacotes de slots extra activos — e compara com a MN que apanhas nas expedições: diz se chega para tudo e, se não chegar, quais deves manter primeiro. Cada jogador vê só os seus activos, lidos do jogo; nada é assumido.',
+            '🛠 Correcção: desaparece o aviso vermelho «404 COMMAND parou» no simulador de combate do jogo aberto em página própria (standalone). Essas páginas não têm o menu nem o resto do layout normal do jogo, por isso o script fica simplesmente quieto nelas em vez de rebentar no arranque. Nas páginas normais está tudo igual, e o aviso continua a aparecer nos erros a sério.',
+        ] },
+        { v:'1.0.53', date:'10/12/2026', changes:
+        [
+            'Correção: o 404 já não rebenta no simulador de combate do jogo aberto em página própria (o aviso vermelho «404 COMMAND parou (init)» no topo). Essas páginas soltas do jogo não têm o menu nem o resto do layout normal, por isso o 404 fica simplesmente quieto nelas — nas páginas normais está tudo igual, e os erros a sério continuam a mostrar o aviso.',
         ] },
         { v:'1.0.52', date:'10/12/2026', changes:
         [
