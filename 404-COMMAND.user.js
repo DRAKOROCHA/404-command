@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.6
+// @version         2.0.7
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND: PNA, cartões compactos, setas exteriores e atalhos de frota corrigidos · 1.0.44 (simplificação do painel de espionagem + lembrete «por reciclar» do simulador; 1.0.43 intacta)
@@ -19296,12 +19296,14 @@ class TechManager extends Manager
 
     check(id, details)
     {
-        // 1.0.33 · tecnologia sem tabela no Datafinder (Orion 4001–4007 e futuras):
-        // deixar o painel de detalhe do jogo exatamente como o jogo o rendeu — sem
-        // botões de nível, sem ≡ e sem reescrita de custos (não há custos para
-        // calcular; os do jogo ficam visíveis). Também acaba com as 2 repetições
-        // inúteis do AJAX do detalhe, que rebentava sempre no displayLevel.
-        if(!Datafinder.getTech(id)) return;
+        // 1.0.33 · tecnologia sem tabela no Datafinder (Orion 4000–4007 e futuras):
+        // sem reescrita de custos (não há custos para calcular; os do jogo ficam
+        // visíveis) e sem as repetições inúteis do AJAX do detalhe, que rebentava
+        // sempre no displayLevel.
+        // 1.0.56 · mas o detalhe já não fica sem NENHUM botão 404: o botão de
+        // planeamento (≡ «Adicionar à lista de tarefas») passa a existir também
+        // nestes edifícios — ver checkGameCostsDetail().
+        if(!Datafinder.getTech(id)) { this.checkGameCostsDetail(id, details); return; }
 
         if(details.querySelector('.shipyardSelection'))
         {
@@ -19566,6 +19568,101 @@ class TechManager extends Manager
         }
 
         this.displayLevel({ id:id, amount:amount ? this.initialLevel : 0, level:amount ? 0 : this.initialLevel, dom:details });
+    }
+
+    // 1.0.56 · detalhe de tecnologia SEM tabela no Datafinder (Orion: SAI 4000 e
+    // edifícios do Centro de Controlo 4001–4007; e futuras tecnologias na mesma
+    // situação). O displayLevel não tem custos para calcular nestes edifícios,
+    // por isso os custos do jogo ficam intocados (a correcção da 1.0.33 mantém-se)
+    // e os botões de nível (chevrons) NÃO são criados: sem tabela de custos não há
+    // valores honestos para pré-visualizar outros níveis. O que faz sentido — e
+    // passa a existir, como nos edifícios normais — é o botão de planeamento:
+    // o ≡ «Adicionar à lista de tarefas», que adiciona SÓ o próximo nível, com os
+    // custos que o próprio jogo mostra neste detalhe (lidos do DOM, nunca
+    // calculados nem inventados — o mesmo critério da leitura do custo do próximo
+    // nível do SAI no CmdOrion; os valores são os do jogo, com o arredondamento
+    // de apresentação do próprio jogo quando ele abrevia, ex. «2.2M»).
+    // Nota: aqui NÃO se aplica o salto do .targetlevel que o check() normal faz
+    // (planear o nível a seguir ao que está em fila) — esse salto só é honesto
+    // quando os custos são CALCULADOS para o nível saltado; com custos LIDOS do
+    // detalhe, a entrada é a do nível que o detalhe mostra, com os custos que
+    // o detalhe mostra.
+    checkGameCostsDetail(id, details)
+    {
+        const anchor = details.querySelector('.sprite') || details.querySelector('.sprite_large');
+        if(!anchor) return;
+        if(anchor.querySelector('.ogl_actions .dk_gameTodo')) return; // o mesmo detalhe outra vez (re-render): não duplicar o botão
+
+        this.levelOffset = 0;
+        this.initialLevel = parseInt(details.querySelector('.information .level')?.getAttribute('data-value') || 0);
+
+        if(!(this.initialLevel > 0)) return;
+
+        const actions = Util.addDom('div', { parent:anchor, class:'ogl_actions' });
+
+        const btn = Util.addDom('div', { parent:actions, class:'material-icons ogl_button dk_gameTodo', child:'lists', title:'Adicionar à lista de tarefas', onclick:e =>
+        {
+            const costs = this.gameCostsFromDetail(details);
+
+            if(!costs)
+            {
+                this.ogl._notification.addToQueue('404: não consegui ler os custos deste edifício no detalhe do jogo — nada foi adicionado à lista de tarefas.', false);
+                return;
+            }
+
+            const todoData = {};
+
+            todoData[this.initialLevel] = {};
+            todoData[this.initialLevel].level = this.initialLevel;
+            todoData[this.initialLevel].id = id;
+            todoData[this.initialLevel].metal = costs.metal;
+            todoData[this.initialLevel].crystal = costs.crystal;
+            todoData[this.initialLevel].deut = costs.deut;
+
+            this.addToTodolist(todoData);
+            e.target.classList.add('ogl_active');
+        }});
+
+        if(this.ogl.currentPlanet.obj.todolist?.[id]?.[this.initialLevel]) btn.classList.add('ogl_active');
+    }
+
+    // 1.0.56 · custos do próximo nível TAL COMO o jogo os mostra no detalhe
+    // (.costs do jogo, um item por recurso — os mesmos elementos que o
+    // displayLevel verifica nos edifícios normais): devolve {metal, crystal,
+    // deut} com 0 nos recursos que o jogo não lista, ou null se nenhum valor
+    // for legível. O parser aceita o formato do jogo NESTE detalhe: abreviado
+    // com sufixo K/M/G e ponto decimal («2.2M»), ou número completo em formato
+    // PT. (É deliberadamente diferente do CmdOrion.ptNum: esse lê os textos PT
+    // das anomalias, onde o ponto são milhares — aqui leria «2.2M» como 22M.)
+    gameCostsFromDetail(details)
+    {
+        const costs = details.querySelector('.costs');
+        if(!costs) return null;
+
+        const read = cls =>
+        {
+            const el = costs.querySelector('.' + cls);
+            if(!el) return 0;
+
+            const t = String(el.textContent || '').trim().replace(/\s/g, '');
+            const m = t.match(/^([\d.,]+)([KMG])?$/i);
+            if(!m) return null;
+
+            const mult = { K:1e3, M:1e6, G:1e9 }[String(m[2] || '').toUpperCase()] || 1;
+            // com sufixo, o jogo abrevia e o ponto é DECIMAL («2.2M» = 2 200 000 —
+            // confirmado na captura do Mike VcDx); sem sufixo, o número vem
+            // completo em formato PT (ponto = milhares, vírgula = decimal)
+            const v = m[2] ? parseFloat(m[1].replace(',', '.')) : parseFloat(m[1].replace(/\./g, '').replace(',', '.'));
+            if(isNaN(v)) return null;
+
+            return Math.round(v * mult);
+        };
+
+        const metal = read('metal'), crystal = read('crystal'), deut = read('deuterium');
+        if(metal === null || crystal === null || deut === null) return null;
+        if(!(metal + crystal + deut > 0)) return null;
+
+        return { metal:metal, crystal:crystal, deut:deut };
     }
 
     displayLevel(obj)
@@ -29391,11 +29488,13 @@ const CmdVersion =
 {
     LOG:
     [
-        { v:'2.0.6', date:'10/12/2026', changes:
+        { v:'2.0.7', date:'10/12/2026', changes:
         [
-            '🤝 Galáxia: o botão de PNA nas linhas da Galáxia agora marca no PNA a sério — abre a mesma barra de marcação 🤝 dos Alvos, para marcares o jogador e/ou a aliança (antes mexia só na lista antiga dos «Protegidos» e o PNA nunca o via). As linhas da Galáxia passam a mostrar o selo verde «🤝 PNA».',
-            '🛡 Correcção: as marcações PNA já não desaparecem — um separador antigo a gravar, ou o restauro de uma cópia de segurança, podia escrever a lista antiga por cima da nova. Agora a lista é sempre unida (nunca encolhe em gravações nem restauros) e, no arranque, o script recupera as marcações PNA que estiverem nas suas cópias de segurança automáticas.',
-            '👀 Definições › PNA: os grupos da consulta — «Alianças» e «Jogadores» — passam a aparecer sempre, mesmo vazios (com a contagem 0).',
+            '🏗 Correcção (reportada pelo Mike VcDx): o botão de planeamento ≡ «Adicionar à lista de tarefas» agora também aparece no detalhe dos edifícios novos do Orion — o SAI e os edifícios do Centro de Controlo (por exemplo, o Laboratório de Eletrólise de Lítio) — e adiciona o nível seguinte à lista de tarefas com os custos reais que o próprio jogo mostra nesse detalhe.',
+        ] },
+        { v:'1.0.56', date:'10/12/2026', changes:
+        [
+            '🏗 Correção (reportada pelo Mike VcDx): os botões de planeamento voltam aos edifícios novos do Orion — no detalhe do SAI e dos edifícios do Centro de Controlo já aparece o ≡ «Adicionar à lista de tarefas», com os custos que o próprio jogo mostra nesse detalhe (desde a 1.0.33 esses detalhes ficavam sem nenhum botão do 404). As setas de pré-visualizar níveis continuam de fora nesses edifícios: sem a tabela de custos do jogo para outros níveis, não há valores honestos para mostrar — os custos do próximo nível são os do jogo, intocados.',
         ] },
         { v:'1.0.55', date:'10/12/2026', changes:
         [
