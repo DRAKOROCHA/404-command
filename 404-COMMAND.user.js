@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.9
+// @version         2.0.10
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND: PNA, cartões compactos, setas exteriores e atalhos de frota corrigidos · 1.0.44 (simplificação do painel de espionagem + lembrete «por reciclar» do simulador; 1.0.43 intacta)
@@ -19935,6 +19935,394 @@ class TechManager extends Manager
         return { metal:metal, crystal:crystal, deut:deut };
     }
 
+    // 1.0.59 · detalhe INLINE dos edifícios do Orion (pedido do Ricardo,
+    // 10.12.2026 21:22, com prints): no separador «Centro de Controlo» da
+    // página do Orion (component=orion), o detalhe de um edifício do Centro
+    // de Controlo é rendido DENTRO da página — não é o technologyDetails em
+    // janela que as 1.0.56–1.0.58 tratam — e ficava sem nenhuma função do
+    // 404 («nao faz como no segundo, nao tem essas funçoes»). Este caminho
+    // dá-lhe o mesmo conjunto: os quatro botões ‹ ✕ › ≡, pela mesma ordem e
+    // com as mesmas classes do caminho normal, numa linha por cima da
+    // imagem do detalhe. Os valores são SEMPRE os que o próprio jogo rende
+    // neste detalhe: o nível rendido é o da linha «Necessário para melhorar
+    // para o nível N» e os custos são os que o jogo mostra nesse detalhe
+    // (lidos do DOM com o parser da 1.0.56 — ponto decimal nas abreviaturas
+    // do jogo: «6.6M» = 6 600 000). Nada é calculado nem inventado e nada é
+    // clicado no detalhe do jogo: o botão «Iniciar com MN» é do jogo e o
+    // 404 nunca o toca — só mostra e planeia.
+    // Chevrons — a regra honesta da 1.0.57, adaptada a esta vista: no popup,
+    // mudar de nível volta a pedir a rendição ao jogo (dkGameFetchLevel);
+    // aqui NÃO há rendição para pedir — o componente do Orion rende o
+    // detalhe inline só para o estado actual da conta (não há parâmetro de
+    // nível em nenhum fluxo que o script conheça, e o endpoint do
+    // technologyDetails rende a JANELA, que é outra vista). A cache de
+    // sessão guarda por isso apenas os níveis que o jogo rendeu NESTE
+    // detalhe inline; o varrimento do CmdOrion (de 3 em 3 s) apanha as
+    // novas rendições quando o estado da conta avança e o jogo volta a
+    // render o detalhe (ex.: a evolução entra em fila ou termina). Um nível
+    // que o jogo não rendeu neste detalhe fica sem valores do jogo: a nota
+    // diz isso mesmo e o ≡ avisa e NÃO adiciona — como no popup.
+    // Âmbito: a assinatura («Necessário para melhorar para o nível N» +
+    // nome conhecido) cobre os sete edifícios do Centro de Controlo
+    // (4001–4007) e o SAI (4000). Nos outros separadores do Orion não há um
+    // detalhe deste tipo para pendurar os botões: Missões mostra as
+    // anomalias, Sensor mostra o scan e as anomalias descobertas (o detalhe
+    // de evolução do SAI é o das Instalações — o popup, tratado desde a
+    // 1.0.56) e Produção de Lítio mostra o formulário de conversão (o
+    // Laboratório de Eletrólise é um edifício do Centro de Controlo: o
+    // detalhe dele abre neste separador, não no do lítio). Os cartões
+    // bloqueados da grelha não têm detalhe nem custos — sem assinatura, sem
+    // botões. Um detalhe sem custos legíveis mantém os botões e o ≡ avisa
+    // sem adicionar (a mesma regra do popup).
+    checkInlineOrionDetail()
+    {
+        const found = this.dkInlineFindDetail();
+
+        if(!found)
+        {
+            if(this.dkInlEl) this.dkInlineCleanup();
+            return;
+        }
+
+        if(this.dkInlEl !== found.el || this.dkInlId !== found.id)
+        {
+            if(this.dkInlEl) this.dkInlineCleanup();
+            this.dkInlineBuild(found);
+            return;
+        }
+
+        // o mesmo detalhe outra vez (o varrimento corre de 3 em 3 s): não
+        // duplicar os botões — só apanhar para a cache da sessão uma
+        // eventual nova rendição do jogo neste detalhe
+        if(found.rendered !== this.dkInlRendered)
+        {
+            const wasRendered = this.dkInlRendered;
+            if(found.costs) this.dkInlCache[found.rendered] = { costs:found.costs };
+            this.dkInlRendered = found.rendered;
+            if(this.dkInlChosen === wasRendered) this.dkInlChosen = found.rendered;
+        }
+        else if(found.costs) this.dkInlCache[found.rendered] = { costs:found.costs };
+
+        this.dkInlineSyncUi();
+    }
+
+    // procura o detalhe inline aberto na página do Orion: devolve
+    // { el, id, name, rendered, costs } ou null. A identificação é pela
+    // assinatura que o jogo rende — a linha «Necessário para melhorar para
+    // o nível N» — e pelo nome de um edifício conhecido do Orion; sem os
+    // dois, não há detalhe (ou não é um edifício que o 404 conheça).
+    dkInlineFindDetail()
+    {
+        try
+        {
+            if(typeof CmdOrion === 'undefined' || CmdOrion.page() !== 'orion') return null;
+
+            const root = document.querySelector('#content, #middle, main') || document.body;
+            if(!root) return null;
+
+            if(!/Necessário para melhorar/i.test(root.innerText || root.textContent || '')) return null;
+
+            const names = [...(CmdOrion.CC_BUILDINGS || []), { id:4000, name:'Sensor de Anomalia Interestelar' }];
+
+            // o elemento que segura a linha da assinatura (curto — não um
+            // contentor que a contenha só de passagem)
+            let sigEl = null, target = 0;
+            for(const el of [...root.querySelectorAll('*')])
+            {
+                const t = el.textContent || '';
+                if(t.length > 300) continue;
+                const m = t.match(/Necessário para melhorar para o nível\s*(\d+)/i);
+                if(m) { sigEl = el; target = parseInt(m[1]) || 0; break; }
+            }
+            if(!sigEl || !(target > 0)) return null;
+
+            // subir até à caixa do detalhe: tem de conter a assinatura, o
+            // nome do edifício e (regra geral) a imagem — e NUNCA a grelha
+            // de baixo («Edifícios do Centro de Controlo»), uma segunda
+            // assinatura, nem a página inteira
+            let container = null, node = sigEl;
+            for(let depth = 0; node && depth < 14; depth++)
+            {
+                const t = node.textContent || '';
+                if(/Edifícios do Centro de Controlo/.test(t)) break;
+                if((t.match(/Necessário para melhorar/g) || []).length > 1) break;
+                if(t.length > 4000) break;
+                if(names.some(n => t.includes(n.name)))
+                {
+                    container = node;
+                    if(node.querySelector('img')) break;
+                }
+                node = node.parentElement;
+            }
+            if(!container) return null;
+
+            const building = names.find(n => (container.textContent || '').includes(n.name));
+            if(!building) return null;
+
+            return { el:container, id:building.id, name:building.name, rendered:target, costs:this.dkInlineCosts(container) };
+        }
+        catch(error) { return null; }
+    }
+
+    // custos do próximo nível TAL COMO o jogo os mostra no detalhe inline:
+    // primeiro o markup normal dos custos do jogo (.costs com .metal/
+    // .crystal/.deuterium — o mesmo kit do detalhe em janela), lido pelo
+    // parser da 1.0.56 sem alterações; sem esse markup, os itens de custo
+    // junto à assinatura, identificados pelo recurso (classe/ícone) ou —
+    // sem outra pista — pela ordem do jogo (metal, cristal, deutério: a
+    // mesma ordem que o CmdOrion.readFacilities assume nas Instalações).
+    // Sem leitura completa e coerente devolve null — nada é inventado.
+    dkInlineCosts(detail)
+    {
+        const direct = this.gameCostsFromDetail(detail);
+        if(direct) return direct;
+
+        try
+        {
+            const resOf = s =>
+            {
+                const m = String(s || '').match(/metal|crystal|deuterium|deut/i);
+                if(!m) return null;
+                const w = m[0].toLowerCase();
+                return w.startsWith('deut') ? 'deuterium' : w;
+            };
+            const hintOf = el =>
+            {
+                let n = el;
+                for(let i = 0; i < 3 && n; i++, n = n.parentElement)
+                {
+                    const r = resOf(typeof n.className === 'string' ? n.className : '');
+                    if(r) return r;
+                    const img = n.querySelector ? n.querySelector('img') : null;
+                    if(img)
+                    {
+                        const r2 = resOf(`${img.getAttribute('src') || ''} ${img.getAttribute('alt') || ''} ${img.getAttribute('title') || ''}`);
+                        if(r2) return r2;
+                    }
+                }
+                return null;
+            };
+
+            // candidatos: elementos cujo texto É um valor de custo (o item
+            // pode repetir o valor do filho — ficam os de dentro). O sufixo
+            // tem de ser maiúsculo, como o jogo abrevia («21M», «6.6M»): um
+            // «12m» de um tempo de construção não é um custo.
+            let cands = [];
+            detail.querySelectorAll('*').forEach(el =>
+            {
+                if(el.closest('.dk_inlineActions') || el.closest('.dk_inlineInfo')) return;
+                const t = String(el.textContent || '').trim();
+                if(t.length > 12 || !/^[\d.,]+\s*[KMG]?$/.test(t)) return;
+                // o «Requer: N MN» do jogo não é um custo em recursos: um
+                // valor sem sufixo junto a um «MN» fica de fora
+                if(!/[KMG]$/.test(t))
+                {
+                    let p = el.parentElement, mn = false;
+                    for(let i = 0; i < 2 && p; i++, p = p.parentElement) if(/\bMN\b/.test(p.textContent || '')) { mn = true; break; }
+                    if(mn) return;
+                }
+                cands.push(el);
+            });
+            cands = cands.filter(el => !cands.some(o => o !== el && el.contains(o)));
+
+            const byRes = {};
+            const loose = [];
+            cands.forEach(el =>
+            {
+                const v = this.dkGameCostValue(el.textContent);
+                if(v === null) return;
+                const h = hintOf(el);
+                if(h && !(h in byRes)) byRes[h] = v;
+                else loose.push({ el, v });
+            });
+            // sem pista de recurso, a ordem do jogo decide (metal, cristal,
+            // deutério) — só com exactamente os itens em falta, por ordem
+            const missing = ['metal', 'crystal', 'deuterium'].filter(r => !(r in byRes));
+            if(missing.length && loose.length === missing.length) missing.forEach((r, i) => byRes[r] = loose[i].v);
+            if(!('metal' in byRes) || !('crystal' in byRes) || !('deuterium' in byRes)) return null;
+
+            const costs = { metal:byRes.metal, crystal:byRes.crystal, deut:byRes.deuterium };
+            if(!(costs.metal + costs.crystal + costs.deut > 0)) return null;
+            return costs;
+        }
+        catch(error) { return null; }
+    }
+
+    // o parser de valores do detalhe do jogo (a regra da 1.0.56, a mesma do
+    // gameCostsFromDetail): com sufixo K/M/G o ponto é DECIMAL («6.6M» =
+    // 6 600 000); sem sufixo, o número vem completo em formato PT (ponto =
+    // milhares). Devolve null quando o texto não é um valor.
+    dkGameCostValue(t)
+    {
+        const m = String(t || '').trim().replace(/\s/g, '').match(/^([\d.,]+)([KMG])?$/i);
+        if(!m) return null;
+        const mult = { K:1e3, M:1e6, G:1e9 }[String(m[2] || '').toUpperCase()] || 1;
+        const v = m[2] ? parseFloat(m[1].replace(',', '.')) : parseFloat(m[1].replace(/\./g, '').replace(',', '.'));
+        if(isNaN(v)) return null;
+        return Math.round(v * mult);
+    }
+
+    // cria o conjunto de botões no detalhe inline (uma vez por detalhe/
+    // edifício — as repetições do varrimento passam pela ressincronização)
+    dkInlineBuild(found)
+    {
+        const detail = found.el;
+
+        this.dkInlEl = detail;
+        this.dkInlId = found.id;
+        this.dkInlRendered = found.rendered;
+        this.dkInlChosen = found.rendered;
+        this.dkInlCache = {};
+        if(found.costs) this.dkInlCache[found.rendered] = { costs:found.costs };
+
+        detail.classList.add('dk_inlineDetail');
+
+        if(!this.dkInlStyled)
+        {
+            this.dkInlStyled = true;
+            // a mesma grelha de 4 colunas do detalhe em janela (lá a regra é
+            // #technologydetails .ogl_actions — aqui o detalhe é inline e
+            // precisa da regra própria); sobre a imagem, a linha ancora no
+            // topo da caixa da imagem, como no popup
+            GM_addStyle(`.dk_inlineDetail .ogl_actions.dk_inlineActions{display:grid;grid-template-columns:repeat(4,1fr);grid-gap:5px;padding:5px;line-height:28px}
+.dk_inlineAnchor{position:relative !important}
+.dk_inlineAnchor>.ogl_actions.dk_inlineActions{position:absolute;top:0;left:0;right:0;z-index:6}`);
+        }
+
+        // âncora: a caixa da imagem do detalhe (a linha fica por cima da
+        // imagem, como no detalhe em janela); sem imagem legível, a linha
+        // vai para o topo da caixa do detalhe
+        const img = detail.querySelector('img');
+        const anchor = (img && img.parentElement) ? img.parentElement : detail;
+        if(anchor !== detail) anchor.classList.add('dk_inlineAnchor');
+
+        const actions = anchor === detail
+            ? Util.addDom('div', { prepend:detail, class:'ogl_actions dk_inlineActions' })
+            : Util.addDom('div', { parent:anchor, class:'ogl_actions dk_inlineActions' });
+
+        Util.addDom('div', { parent:actions, class:'material-icons ogl_button dk_inlPrev', child:'chevron_left', onclick:() =>
+        {
+            if(this.dkInlChosen > 1)
+            {
+                this.dkInlChosen--;
+                this.dkInlineSyncUi();
+            }
+        }});
+
+        Util.addDom('div', { parent:actions, class:'material-icons ogl_button dk_inlReset', child:'close', onclick:() =>
+        {
+            this.dkInlChosen = this.dkInlRendered;
+            this.dkInlineSyncUi();
+        }});
+
+        Util.addDom('div', { parent:actions, class:'material-icons ogl_button dk_inlNext', child:'chevron_right', onclick:() =>
+        {
+            this.dkInlChosen++;
+            this.dkInlineSyncUi();
+        }});
+
+        // 1.0.20 · o ≡ SÓ adiciona à lista de tarefas do planeta — nunca foi
+        // um atalho de envio nem de construção. O título deixa isso claro.
+        const btn = Util.addDom('div', { parent:actions, class:'material-icons ogl_button dk_inlTodo', child:'lists', title:'Adicionar à lista de tarefas', onclick:() =>
+        {
+            const entry = this.dkInlCache[this.dkInlChosen];
+
+            if(!entry)
+            {
+                if(this.dkInlChosen === this.dkInlRendered)
+                {
+                    this.ogl._notification.addToQueue('404: não consegui ler os custos deste edifício no detalhe do jogo — nada foi adicionado à lista de tarefas.', false);
+                }
+                else
+                {
+                    this.ogl._notification.addToQueue(`404: o jogo não mostra os custos do nível ${this.dkInlChosen} neste detalhe (só os do nível ${this.dkInlRendered}) — nada foi adicionado. Os valores de cada evolução são os que o jogo rende quando ela é a próxima.`, false);
+                }
+                return;
+            }
+
+            const todoData = {};
+            todoData[this.dkInlChosen] = {};
+            todoData[this.dkInlChosen].level = this.dkInlChosen;
+            todoData[this.dkInlChosen].id = this.dkInlId;
+            todoData[this.dkInlChosen].metal = entry.costs.metal;
+            todoData[this.dkInlChosen].crystal = entry.costs.crystal;
+            todoData[this.dkInlChosen].deut = entry.costs.deut;
+
+            this.addToTodolist(todoData);
+            this.dkInlineSyncUi();
+        }});
+
+        this.dkInlTodoBtn = btn;
+        // a etiqueta do nível escolhido e a nota vivem numa linha própria
+        // por baixo dos botões (dk_gameInfo, como no popup desde a 1.0.58 —
+        // dentro da grelha de 4 colunas a etiqueta empurraria o ≡)
+        this.dkInlInfo = Util.addDom('div', { parent:detail, class:'dk_gameInfo dk_inlineInfo', style:'margin:6px 10px; font-size:11px; opacity:.85;' });
+        this.dkInlLevelLabel = Util.addDom('span', { parent:this.dkInlInfo, class:'dk_gameLevel dk_inlineLevel' });
+        this.dkInlNote = Util.addDom('div', { parent:this.dkInlInfo, class:'dk_gameNote dk_inlineNote', style:'display:none;' });
+
+        this.dkInlineSyncUi();
+    }
+
+    // ressincroniza a parte visual: a etiqueta do nível escolhido, a nota
+    // (quando o nível escolhido não é o que o jogo está a mostrar) e o
+    // estado activo do ≡. Não toca nos custos do jogo.
+    dkInlineSyncUi()
+    {
+        if(this.dkInlLevelLabel) this.dkInlLevelLabel.textContent = `Nível ${this.dkInlChosen}`;
+
+        if(this.dkInlTodoBtn)
+        {
+            const inList = !!(this.ogl.currentPlanet.obj.todolist?.[this.dkInlId]?.[this.dkInlChosen]);
+            this.dkInlTodoBtn.classList.toggle('ogl_active', inList);
+        }
+
+        if(this.dkInlNote)
+        {
+            if(this.dkInlChosen === this.dkInlRendered)
+            {
+                this.dkInlNote.style.display = 'none';
+                this.dkInlNote.textContent = '';
+            }
+            else if(this.dkInlCache[this.dkInlChosen])
+            {
+                this.dkInlNote.style.display = '';
+                this.dkInlNote.textContent = `Os custos visíveis são os do nível ${this.dkInlRendered} — o nível ${this.dkInlChosen} já foi rendido pelo jogo neste detalhe e o ≡ adiciona-o com esses valores.`;
+            }
+            else
+            {
+                this.dkInlNote.style.display = '';
+                this.dkInlNote.textContent = `Os custos visíveis são os do nível ${this.dkInlRendered} — os únicos que o jogo rende neste detalhe. O nível ${this.dkInlChosen} não tem valores do jogo para mostrar nem para adicionar.`;
+            }
+        }
+    }
+
+    // tira os nós do 404 de um detalhe que fechou, mudou de edifício ou foi
+    // substituído pelo jogo, e limpa o estado inline
+    dkInlineCleanup()
+    {
+        try
+        {
+            if(this.dkInlEl)
+            {
+                this.dkInlEl.querySelector('.dk_inlineActions')?.remove();
+                this.dkInlEl.querySelector('.dk_inlineInfo')?.remove();
+                this.dkInlEl.querySelector('.dk_inlineAnchor')?.classList.remove('dk_inlineAnchor');
+                this.dkInlEl.classList.remove('dk_inlineDetail');
+            }
+        }
+        catch(error) {}
+
+        this.dkInlEl = null;
+        this.dkInlId = 0;
+        this.dkInlRendered = 0;
+        this.dkInlChosen = 0;
+        this.dkInlCache = {};
+        this.dkInlTodoBtn = null;
+        this.dkInlInfo = null;
+        this.dkInlLevelLabel = null;
+        this.dkInlNote = null;
+    }
+
     displayLevel(obj)
     {
         obj = obj || obj;
@@ -29758,9 +30146,13 @@ const CmdVersion =
 {
     LOG:
     [
-        { v:'2.0.9', date:'10/12/2026', changes:
+        { v:'2.0.10', date:'10/12/2026', changes:
         [
-            '🧩 Os botões de planeamento no detalhe de tecnologia ficam iguais em todo o lado: os mesmos quatro botões (‹ ✕ › ≡) numa só linha por cima da imagem e com o mesmo aspeto — também nos edifícios do Orion, onde o ≡ caía para uma segunda linha, e nos detalhes que não mostravam botão nenhum (por exemplo, alguns detalhes de naves no Hangar, que falhavam em silêncio). E um edifício do Centro de Controlo ainda por construir já pode planear o nível 1, com os custos do próprio jogo.',
+            '🏛 Os quatro botões de planeamento (‹ ✕ › ≡) chegam também ao detalhe do Centro de Controlo dentro da própria página do Orion — antes só existiam nos detalhes em janela (popup). É a mesma linha por cima da imagem, com o mesmo aspeto, e o ≡ adiciona o nível que o jogo mostra nesse detalhe, com os custos do próprio jogo. Nesta vista, as setas só andam entre níveis que o jogo já mostrou nesse detalhe: quando um nível ainda não foi rendido, o 404 diz isso em vez de inventar custos.',
+        ] },
+        { v:'1.0.59', date:'10/12/2026', changes:
+        [
+            '🏛 Correção (print do Ricardo): os botões de planeamento ‹ ✕ › ≡ chegam ao detalhe DENTRO da página do Orion — no separador Centro de Controlo, o detalhe do Centro de Recuperação Intergaláctica (e dos outros edifícios do Centro de Controlo) é rendido dentro da própria página e ficava sem nenhuma função do 404; só o detalhe em janela (popup) os tinha. Agora a mesma linha de quatro botões aparece por cima da imagem também nesse detalhe, e o ≡ adiciona o nível que o jogo mostra, com os custos que o jogo mostra. As setas seguem a regra honesta do popup: um nível que o jogo não rendeu neste detalhe não tem valores para mostrar nem para adicionar — o 404 avisa em vez de inventar números.',
         ] },
         { v:'1.0.58', date:'10/12/2026', changes:
         [
@@ -31526,7 +31918,10 @@ const CmdOrion =
         if(this.page() == 'fleetdispatch') { setTimeout(() => this.fillDispatch(ogl), 1200); setTimeout(() => this.fillDispatch(ogl), 4000); return; } // 404 1.0.43 · segunda tentativa: o formulário do envio carrega de forma assíncrona e a primeira pode chegar cedo demais
         if(this.page() == 'facilities') { setTimeout(() => { try { this.readFacilities(ogl); } catch(e) {} }, 1500); setTimeout(() => { try { this.readFacilities(ogl); } catch(e) {} }, 5000); return; }
         if(this.page() != 'orion') return;
-        const tick = () => { try { this.render(ogl); this.readPanel(ogl); } catch(e) { console.warn('404 Orion', e); } };
+        // 404 1.0.59 · o mesmo varrimento trata do detalhe inline dos
+        // edifícios do Centro de Controlo (botões de planeamento — ver
+        // TechManager.checkInlineOrionDetail)
+        const tick = () => { try { this.render(ogl); this.readPanel(ogl); try { ogl._tech?.checkInlineOrionDetail?.(); } catch(e) { console.warn('404 Orion detalhe inline', e); } } catch(e) { console.warn('404 Orion', e); } };
         setTimeout(tick, 1200);
         setInterval(cmdVisible(tick), 3000);
     }
