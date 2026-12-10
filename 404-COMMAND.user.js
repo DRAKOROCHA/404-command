@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.8
+// @version         2.0.9
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND: PNA, cartões compactos, setas exteriores e atalhos de frota corrigidos · 1.0.44 (simplificação do painel de espionagem + lembrete «por reciclar» do simulador; 1.0.43 intacta)
@@ -1928,6 +1928,10 @@ class OGLight
             else if(settings.url.indexOf('action=getDetails') >= 0)
             {
                 document.querySelectorAll('#technologydetails').forEach((e, index) => { if(index > 0) e.remove(); });
+                // 1.0.58 · os detalhes que o jogo rendeu por este fluxo (fora do
+                // technologyDetails.show substituído) recebem os botões do 404
+                // como os outros — ver TechManager.checkGameRenderedDetails().
+                try { self._tech?.checkGameRenderedDetails?.(); } catch(error) { console.warn('OGL getDetails safety net', error); }
             }
             else if(settings.url.indexOf('component=messagedetails') >= 0 && settings.url.indexOf('messageId') >= 0)
             {
@@ -19306,14 +19310,25 @@ class TechManager extends Manager
         // 1.0.57 · e já não fica limitado ao próximo nível: os botões de nível
         // também existem, sempre com os valores que o próprio jogo rende para
         // o nível escolhido — ver checkGameCostsDetail().
+        // 1.0.58 · unificação dos botões do detalhe (prints do Ricardo): a
+        // mesma linha de 4 botões em todos os detalhes — ver o check() abaixo
+        // (guarda e âncora) e checkGameCostsDetail().
         if(!Datafinder.getTech(id)) { this.checkGameCostsDetail(id, details); return; }
 
         if(details.querySelector('.shipyardSelection'))
         {
-            details.querySelector('.sprite_large').appendChild(details.querySelector('.shipyardSelection'));
+            // 1.0.58 · se este variante do detalhe não tiver .sprite_large, o
+            // appendChild rebentava sobre null e o check() morria ANTES de
+            // criar qualquer botão — o detalhe ficava sem nenhum botão do 404.
+            const spriteLarge = details.querySelector('.sprite_large');
+            if(spriteLarge) spriteLarge.appendChild(details.querySelector('.shipyardSelection'));
         }
 
-        const actions = Util.addDom('div', { parent:details.querySelector('.sprite') || details.querySelector('.sprite_large'), class:'ogl_actions' });
+        // 1.0.58 · âncora com rede de segurança: sem .sprite/.sprite_large neste
+        // variante, o addDom criava o contentor solto (um parent vazio não
+        // lança — só não anexa) e os botões nasciam invisíveis. A raiz do
+        // detalhe (#technologydetails) recebe o conjunto, com o mesmo CSS.
+        const actions = Util.addDom('div', { parent:details.querySelector('.sprite') || details.querySelector('.sprite_large') || details.querySelector('#technologydetails') || details, class:'ogl_actions' });
         const data = Datafinder.getTech(id);
 
         this.levelOffset = 0;
@@ -19573,6 +19588,24 @@ class TechManager extends Manager
         this.displayLevel({ id:id, amount:amount ? this.initialLevel : 0, level:amount ? 0 : this.initialLevel, dom:details });
     }
 
+    // 1.0.58 · detalhes rendidos pelo próprio jogo FORA do technologyDetails.show
+    // substituído (o fluxo getDetails do jogo — ver o ramo action=getDetails do
+    // interceptor ajaxSuccess): esses detalhes nunca passavam pelo check() e
+    // ficavam sem nenhum botão do 404 (print 3 do Ricardo). Os que sobreviverem
+    // na página fora da nossa wrapper, ainda sem .ogl_actions e com o id
+    // legível no próprio elemento (data-technology-id), são processados aqui
+    // com o mesmo check() — o id vem do elemento, nunca do pedido, por isso um
+    // getDetails de outra tecnologia não pode trocar os botões deste detalhe.
+    checkGameRenderedDetails()
+    {
+        document.querySelectorAll('#technologydetails').forEach(e =>
+        {
+            if(e.closest('#technologydetails_wrapper') || e.querySelector('.ogl_actions')) return;
+            const tid = parseInt(e.getAttribute('data-technology-id') || 0);
+            if(tid > 0) this.check(tid, e);
+        });
+    }
+
     // 1.0.56 · detalhe de tecnologia SEM tabela no Datafinder (Orion: SAI 4000 e
     // edifícios do Centro de Controlo 4001–4007; e futuras tecnologias na mesma
     // situação). O displayLevel não tem custos para calcular nestes edifícios,
@@ -19614,17 +19647,40 @@ class TechManager extends Manager
     // Divergências face aos edifícios normais, assumidas e visíveis: o título
     // do nível (.information .level) NÃO é reescrito (nos normais o
     // displayLevel escreve lá o intervalo) — o nível escolhido aparece numa
-    // etiqueta na própria linha de botões; e a linha de informação (.narrow)
+    // etiqueta junto aos botões; e a linha de informação (.narrow)
     // continua a ser a do nível rendido pelo jogo.
+    // 1.0.58 · a etiqueta SAI da linha de botões: a grelha CSS de
+    // #technologydetails .ogl_actions tem exactamente 4 colunas (a linha dos
+    // edifícios normais tem 4 botões) e a etiqueta era o 5.º elemento da
+    // grelha — ocupava a 4.ª célula e empurrava o ≡ para a segunda linha,
+    // desalinhado (print 2 do Ricardo). A linha passa a ter SÓ os quatro
+    // botões ‹ ✕ › ≡, pela mesma ordem e com as mesmas classes do caminho
+    // normal; a etiqueta e a nota vivem numa linha própria por baixo dos
+    // botões (dk_gameInfo, dentro do detalhe). Âncora com a mesma rede de
+    // segurança do check() (antes: sem .sprite/.sprite_large era um return
+    // silencioso e o detalhe ficava sem botões) e nível actual 0 (edifício
+    // por construir) com custos do jogo passa a planear o nível 1 — os
+    // custos rendidos com o nível actual a 0 só podem ser os da primeira
+    // construção.
     checkGameCostsDetail(id, details)
     {
-        const anchor = details.querySelector('.sprite') || details.querySelector('.sprite_large');
-        if(!anchor) return;
+        const anchor = details.querySelector('.sprite') || details.querySelector('.sprite_large') || details.querySelector('#technologydetails') || details;
 
         this.levelOffset = 0;
-        this.initialLevel = parseInt(details.querySelector('.information .level')?.getAttribute('data-value') || 0);
+        const levelEl = details.querySelector('.information .level');
+        this.initialLevel = parseInt(levelEl?.getAttribute('data-value') || 0);
 
-        if(!(this.initialLevel > 0)) return;
+        if(!(this.initialLevel > 0))
+        {
+            // 1.0.58 · nível actual 0 (edifício por construir), com o elemento
+            // do nível presente, sem modo de quantidade e com custos legíveis
+            // do jogo: os custos rendidos só podem ser os do nível 1 — é esse
+            // que se planeia. Nos restantes casos sem nível legível (elemento
+            // ausente, ou unidade sem tabela) mantém-se a saída silenciosa:
+            // não há nível honesto para planear.
+            if(levelEl && this.initialLevel === 0 && !details.querySelector('#build_amount') && this.gameCostsFromDetail(details)) this.initialLevel = 1;
+            else return;
+        }
 
         if(anchor.querySelector('.ogl_actions .dk_gameTodo'))
         {
@@ -19669,8 +19725,6 @@ class TechManager extends Manager
             this.dkGameShowChosen(details);
         }});
 
-        this.dkGameLevelLabel = Util.addDom('span', { parent:actions, class:'dk_gameLevel', style:'align-self:center; padding:0 3px; font-size:11px; opacity:.85;' });
-
         // 1.0.20 · o ≡ SÓ adiciona à lista de tarefas do planeta — nunca foi um
         // atalho de envio (teste ao vivo 09.12.2026). O título deixa isso claro.
         const btn = Util.addDom('div', { parent:actions, class:'material-icons ogl_button dk_gameTodo', child:'lists', title:'Adicionar à lista de tarefas', onclick:e =>
@@ -19704,7 +19758,13 @@ class TechManager extends Manager
         }});
 
         this.dkGameTodoBtn = btn;
-        this.dkGameNote = Util.addDom('div', { parent:details, class:'dk_gameNote', style:'display:none; margin:6px 10px; font-size:11px; opacity:.85;' });
+        // 1.0.58 · a etiqueta do nível escolhido e a nota vivem numa linha
+        // própria por baixo dos botões (dk_gameInfo) — NÃO dentro de
+        // .ogl_actions, cuja grelha tem exactamente 4 colunas para os 4
+        // botões (ver o comentário do método).
+        this.dkGameInfo = Util.addDom('div', { parent:details, class:'dk_gameInfo', style:'margin:6px 10px; font-size:11px; opacity:.85;' });
+        this.dkGameLevelLabel = Util.addDom('span', { parent:this.dkGameInfo, class:'dk_gameLevel' });
+        this.dkGameNote = Util.addDom('div', { parent:this.dkGameInfo, class:'dk_gameNote', style:'display:none;' });
 
         this.dkGameSyncUi(details);
     }
@@ -29698,9 +29758,13 @@ const CmdVersion =
 {
     LOG:
     [
-        { v:'2.0.8', date:'10/12/2026', changes:
+        { v:'2.0.9', date:'10/12/2026', changes:
         [
-            '🎯 Edifícios do Orion (SAI e Centro de Controlo): o detalhe passa a ter o conjunto completo de botões de planeamento (‹ ✕ › ≡), como nos edifícios normais, usando só os valores que o próprio jogo rende para cada nível — o ≡ adiciona o nível escolhido à lista de tarefas com os custos reais do jogo. Para um nível que o jogo ainda não rendeu, o detalhe diz isso mesmo e não adiciona nada: nenhum custo é inventado.',
+            '🧩 Os botões de planeamento no detalhe de tecnologia ficam iguais em todo o lado: os mesmos quatro botões (‹ ✕ › ≡) numa só linha por cima da imagem e com o mesmo aspeto — também nos edifícios do Orion, onde o ≡ caía para uma segunda linha, e nos detalhes que não mostravam botão nenhum (por exemplo, alguns detalhes de naves no Hangar, que falhavam em silêncio). E um edifício do Centro de Controlo ainda por construir já pode planear o nível 1, com os custos do próprio jogo.',
+        ] },
+        { v:'1.0.58', date:'10/12/2026', changes:
+        [
+            '🧩 Correção (prints do Ricardo): os botões de planeamento no detalhe de tecnologia ficam iguais em todo o lado — a mesma linha de quatro botões ‹ ✕ › ≡ por cima da imagem, como no print dos edifícios normais. Nos edifícios do Orion, a etiqueta «Nível N» ocupava o lugar do quarto botão e empurrava o ≡ para a linha de baixo; a etiqueta e a nota passam a viver numa linha própria por baixo dos botões. E os detalhes que ficavam sem nenhum botão do 404 passam a recebê-lo: variantes do detalhe de naves em que um movimento interno rebentava antes de os botões nascerem, detalhes sem a âncora habitual da imagem (a âncora tem agora rede de segurança), detalhes que o próprio jogo rende por fora do caminho normal (getDetails) e edifícios do Orion ainda por construir (nível 0), que passam a planear o nível 1 com os custos do jogo.',
         ] },
         { v:'1.0.57', date:'10/12/2026', changes:
         [
