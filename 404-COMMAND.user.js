@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.1
+// @version         2.0.2
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND: PNA, cartões compactos, setas exteriores e atalhos de frota corrigidos · 1.0.44 (simplificação do painel de espionagem + lembrete «por reciclar» do simulador; 1.0.43 intacta)
@@ -2986,7 +2986,8 @@ class DomManager extends Manager
 
         const oglBlock = Util.addDom('li', { parent:fragment });
         Util.addDom('span', { parent:oglBlock, class:'menu_icon ogl_leftMenuIcon', child:`<a class="tooltipRight" title="Notas do 404 COMMAND" href="https://claude.ai/artifact/3c3QMmrctURtUesHQM1yfp" target="_blank"><i class="material-icons">bug_report</i></a>` });
-        Util.addDom('a', { parent:oglBlock, class:'menubutton tooltipRight dk_verBadge', style:'cursor:pointer', title:`O que mudou no 404 COMMAND ${GM_info?.script?.version || version}`, child:`<span class="textlabel" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:11px">404 ${GM_info?.script?.version || version}</span>` });
+        // 404 1.0.51: o selo mantém href:'#' — sem href, a âncora deixa de ser uma ligação e o formato de botão do menu do jogo (etiqueta centrada) deixa de se aplicar, como se viu na 2.0.0; o clique continua intercetado pelo CmdVersion (preventDefault) e abre o «O que mudou», sem navegar.
+        Util.addDom('a', { parent:oglBlock, class:'menubutton tooltipRight dk_verBadge', style:'cursor:pointer', title:`O que mudou no 404 COMMAND ${GM_info?.script?.version || version}`, href:'#', child:`<span class="textlabel" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:11px">404 ${GM_info?.script?.version || version}</span>` });
 
         // 404 5.4.3.79: atalho para a Amortização (estilo Nexus)
         const amortBlock = Util.addDom('li', { parent:fragment, class:'dk_amortMenu' });
@@ -28846,10 +28847,14 @@ const CmdVersion =
 {
     LOG:
     [
-        { v:'2.0.1', date:'10/12/2026', changes:
+        { v:'2.0.2', date:'10/12/2026', changes:
         [
-            '♻ A conta da reciclagem completa e visível: os destroços divididos entre o que as Ceifeiras trazem durante o ataque e o que fica para os recicladores.',
-            'Inclui tudo da 1.0.50: o lembrete «por reciclar» mostra os recicladores exactos e o deutério da viagem calculado do planeta onde estão os recicladores.',
+            'O selo da versão voltou a ficar centrado no menu, como estava antes (correcção da 1.0.51).',
+            'Inclui tudo da 2.0.1: a conta da reciclagem completa e visível.',
+        ] },
+        { v:'1.0.51', date:'10/12/2026', changes:
+        [
+            'Correção: o selo «404 <versão>» do menu esquerdo voltou a ficar centrado, como estava até à 1.0.48 (na 1.0.49 o selo perdeu a ligação e o menu do jogo deixou de o formatar como botão, com a etiqueta encostada à esquerda). Continua clicável e a abrir este «O que mudou».',
         ] },
         { v:'1.0.50', date:'10/12/2026', changes:
         [
@@ -28916,6 +28921,7 @@ const CmdVersion =
         if(this.started) return;
         this.started = true;
         GM_addStyle(`
+            #menuTable li a.dk_verBadge{text-align:center}
             .dk_verNew{color:#fb923c !important;font-weight:800;animation:dkVerPulse 1.25s ease-in-out 12;border-radius:6px}
             @keyframes dkVerPulse{0%,100%{box-shadow:0 0 0 0 rgba(251,146,60,0)}50%{box-shadow:0 0 10px 3px rgba(251,146,60,.75)}}
         `);
