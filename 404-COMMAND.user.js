@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.4
+// @version         2.0.5
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND: PNA, cartões compactos, setas exteriores e atalhos de frota corrigidos · 1.0.44 (simplificação do painel de espionagem + lembrete «por reciclar» do simulador; 1.0.43 intacta)
@@ -778,6 +778,7 @@ html body #planetList.ogl_alt .smallplanet.hightlightPlanet,html body #planetLis
 html body #planetList.ogl_alt .smallplanet .planetlink.active,html body #planetList.ogl_alt .smallplanet .moonlink.active{background:linear-gradient(135deg,rgba(249,115,22,.95),rgba(194,65,12,.85))!important;outline:2px solid #ffedd5;outline-offset:-2px;border-radius:9px!important;box-shadow:0 0 12px rgba(249,115,22,.75),inset 0 0 8px rgba(255,255,255,.15)!important;z-index:2}
 html body #planetList.ogl_alt .smallplanet .moonlink{border-left:1px solid rgba(253,186,116,.18)!important}
 html body #planetList.ogl_alt .smallplanet:has(.moonlink.active) .planetlink,html body #planetList.ogl_alt .smallplanet:has(.planetlink.active) .moonlink{opacity:.6}`);
+GM_addStyle(`html body #planetList.ogl_alt:not(.ogl_timersOff) .smallplanet .ogl_refreshTimer{display:block!important} html body #planetList.ogl_timersOff .smallplanet .ogl_refreshTimer{display:none!important}`); // 404 1.0.54: os temporizadores já não custam o design da aliança — ogl_alt fica sempre posto; a regra base que escondia os .ogl_refreshTimer debaixo de .ogl_alt é anulada, e quem os esconde (opção desligada) passa a ser a classe própria ogl_timersOff
 
 // 404 5.4.3.167: tema 404 para o jogo todo (azul-marinho + laranja da ally Fleet Not Found) (menu, topo, caixas, botões, janelas, mensagens). Liga/desliga no menu do Tampermonkey.
 if(GM_getValue('dkTheme', true)) GM_addStyle(`:root{--dk-line:rgba(253,186,116,.22);--dk-txt:#ffedd5}
@@ -2833,6 +2834,12 @@ class DomManager extends Manager
 
         if(this.noBase) return; // 404 1.0.53: sem o layout base, o resto é decoração desse layout
 
+        // 404 1.0.54: com os temporizadores ligados, encher já os números e
+        // arrancar o ciclo de 60 s. Antes updatePlanetTimers() só corria nos
+        // ciclos de atualização de dados — em páginas sem esse ciclo (ex.: a
+        // Loja) os temporizadores ficavam vazios para sempre, mesmo ligados.
+        if(this.ogl.db.options.displayPlanetTimers) this.updatePlanetTimers();
+
         this.updateRecap();
         this.updateLeftMenu();
         this.updateFooter();
@@ -2869,10 +2876,16 @@ class DomManager extends Manager
             return;
         }
 
-        if(!this.ogl.db.options.displayPlanetTimers)
-        {
-            this.planetList.classList.add('ogl_alt');
-        }
+        // 404 1.0.54: a classe ogl_alt é o DESIGN da aliança (todo o tema 404 da
+        // lista de planetas está pendurado nela) — aplica-se SEMPRE. Antes só era
+        // posta com os temporizadores desligados, porque o CSS base esconde os
+        // .ogl_refreshTimer debaixo de .ogl_alt: ligar «Mostrar temporizadores
+        // dos planetas» tirava a classe e o design da aliança desaparecia da
+        // lista. Agora quem esconde os temporizadores é a classe própria
+        // ogl_timersOff (regras junto ao tema da lista) — os temporizadores são
+        // um extra puro e não tocam em mais nada.
+        this.planetList.classList.add('ogl_alt');
+        if(!this.ogl.db.options.displayPlanetTimers) this.planetList.classList.add('ogl_timersOff');
 
         this.smallplanet.forEach(line =>
         {
@@ -6465,7 +6478,11 @@ class TopbarManager extends Manager
                     }
                     else if(opt == 'displayPlanetTimers')
                     {
-                        document.querySelector('#planetList').classList.toggle('ogl_alt')
+                        // 404 1.0.54: NUNCA tocar em ogl_alt (é o design da aliança);
+                        // os temporizadores mostram-se/escondem-se pela classe própria
+                        const pl54 = document.querySelector('#planetList');
+                        if(pl54) pl54.classList.toggle('ogl_timersOff', !this.ogl.db.options[opt]);
+                        if(this.ogl.db.options[opt]) try { this.ogl._dom?.updatePlanetTimers(); } catch(e) {}
                     }
                     else if(opt == 'reduceLargeImages')
                     {
@@ -27001,9 +27018,19 @@ const CmdPNA =
             const players = Object.values(db.players), allies = Object.values(db.allies);
             box.innerHTML = '';
             Util.addDom('div', { parent:box, child:(players.length || allies.length) ? 'Em PNA (toca no × para tirar):' : 'Ainda ninguém em PNA. Marca nas linhas dos Alvos ou da Espionagem (🤝), ou adiciona aqui:' });
-            const chips = Util.addDom('div', { parent:box, style:'display:flex;flex-wrap:wrap;gap:5px;margin:6px 0' });
-            allies.forEach(v => { const c = Util.addDom('span', { parent:chips, style:chipCss, child:`🏳 [${v}] <b style="color:#fca5a5">×</b>` }); c.addEventListener('click', () => { this.removeAlly(ogl, v); ogl.save(); render(); }); });
-            players.forEach(v => { const c = Util.addDom('span', { parent:chips, style:chipCss, child:`👤 ${v} <b style="color:#fca5a5">×</b>` }); c.addEventListener('click', () => { this.removePlayer(ogl, v); ogl.save(); render(); }); });
+            // 404 1.0.54: lista de CONSULTA agrupada e rotulada — alianças e
+            // jogadores em grupos separados, sempre visível nesta zona (antes iam
+            // todos misturados numa única fila de chips, sem se perceber quem era
+            // aliança e quem era jogador). O × de cada chip continua a tirar.
+            const group = (label, values, mk) =>
+            {
+                if(!values.length) return;
+                Util.addDom('div', { parent:box, style:'margin-top:6px;font-weight:700;color:#fdba74', child:`${label} (${values.length})` });
+                const chips = Util.addDom('div', { parent:box, style:'display:flex;flex-wrap:wrap;gap:5px;margin:4px 0 2px' });
+                values.forEach(v => mk(chips, v));
+            };
+            group('🏳 Alianças', allies, (chips, v) => { const c = Util.addDom('span', { parent:chips, style:chipCss, child:`🏳 [${v}] <b style="color:#fca5a5">×</b>` }); c.addEventListener('click', () => { this.removeAlly(ogl, v); ogl.save(); render(); }); });
+            group('👤 Jogadores', players, (chips, v) => { const c = Util.addDom('span', { parent:chips, style:chipCss, child:`👤 ${v} <b style="color:#fca5a5">×</b>` }); c.addEventListener('click', () => { this.removePlayer(ogl, v); ogl.save(); render(); }); });
             const mkRow = (ph, btn, fn) =>
             {
                 const row = Util.addDom('div', { parent:box, style:'display:flex;gap:6px;margin-top:6px;align-items:center' });
@@ -28851,6 +28878,10 @@ const CmdBackup =
         try { ogl.save(); } catch(e) {}
         const values = {};
         this.keys(ogl).forEach(k => { const v = GM_getValue(k); if(v !== undefined && v !== null) values[k] = typeof v === 'string' ? v : JSON.stringify(v); });
+        // 404 1.0.54: a chave da equipa PTRE vive no localStorage (não é uma chave
+        // GM), por isso nunca entrava nas cópias — e restaurar uma cópia deixava a
+        // chave de fora. Passa a ir guardada nos values, sob o nome da própria chave.
+        try { const tk = localStorage.getItem('ogl-ptreTK'); if(tk) values['ogl-ptreTK'] = tk; } catch(e) {}
         const copy = { id:`${ogl.DBName}@${Date.now()}`, account:ogl.DBName, time:Date.now(), why:why || 'manual', version:GM_info?.script?.version || '?', values, info:this.summary(ogl, values) };
         await this.tx('readwrite', st => st.put(copy));
         const mine = await this.list(ogl.DBName);
@@ -28864,7 +28895,14 @@ const CmdBackup =
         const copy = (await this.list(ogl.DBName)).find(c => c.id == id);
         if(!copy) throw new Error('cópia não encontrada');
         try { await this.make(ogl, 'antes de restaurar'); } catch(e) {}
-        Object.entries(copy.values).forEach(([k, v]) => GM_setValue(k, v));
+        // 404 1.0.54: a chave PTRE (nos values desde a 1.0.54) volta para o
+        // localStorage, de onde o arranque a lê — NÃO vai para o GM. Cópias
+        // antigas não têm esta entrada: nesse caso a chave atual fica como está.
+        Object.entries(copy.values).forEach(([k, v]) =>
+        {
+            if(k == 'ogl-ptreTK') { try { if(v) localStorage.setItem('ogl-ptreTK', v); } catch(e) {} return; }
+            GM_setValue(k, v);
+        });
         try { ogl.db = ogl.load(); } catch(e) {}
         ogl.save = () => {}; // não deixar a página atual gravar por cima antes de recarregar
         window.location.reload();
@@ -29035,7 +29073,10 @@ const CmdSettingsSync =
     {
         const done = [];
         if(!extras) return done;
-        try { if(extras.ptreTK && !localStorage.getItem('ogl-ptreTK')) { localStorage.setItem('ogl-ptreTK', extras.ptreTK); done.push('chave PTRE'); } } catch(e) {}
+        // 404 1.0.54: se a fonte traz a chave PTRE, ela é REPOSTA (antes só entrava
+        // quando não havia nenhuma — restaurar uma cópia antiga deixava a chave de
+        // fora). Se a fonte não traz chave, a atual fica como está, nunca é apagada.
+        try { if(extras.ptreTK) { localStorage.setItem('ogl-ptreTK', extras.ptreTK); if(ogl) ogl.ptreKey = extras.ptreTK; done.push('chave PTRE'); } } catch(e) {}
         try { if(extras.dkTheme !== undefined && GM_getValue('dkTheme') === undefined) { GM_setValue('dkTheme', extras.dkTheme); done.push('tema'); } } catch(e) {}
         return done;
     },
@@ -29057,7 +29098,7 @@ const CmdSettingsSync =
             const list = await CmdBackup.list(ogl.DBName);
             for(const c of (list || []))
             {
-                try { const db = JSON.parse(c.values?.[ogl.DBName] || '{}'); if(db.options && Object.keys(db.options).length) return { options:db.options, extras:{}, time:c.time }; } catch(e) {}
+                try { const db = JSON.parse(c.values?.[ogl.DBName] || '{}'); if(db.options && Object.keys(db.options).length) { const extras = {}; if(c.values?.['ogl-ptreTK']) extras.ptreTK = c.values['ogl-ptreTK']; return { options:db.options, extras, time:c.time }; } } catch(e) {} // 404 1.0.54: trazer também a chave PTRE guardada na cópia
             }
         } catch(e) {}
         return null;
@@ -29069,9 +29110,12 @@ const CmdSettingsSync =
         if(m.applied.length)
         {
             ogl.db.options = m.options;
-            this.applyExtras(ogl, saved.extras);
             try { ogl.save(); } catch(e) {}
         }
+        // 404 1.0.54: os extras (chave PTRE) aplicam-se SEMPRE que a fonte os
+        // traz — antes só eram aplicados quando alguma definição mudava, e uma
+        // importação com as mesmas definições perdia a chave em silêncio.
+        this.applyExtras(ogl, saved.extras);
         return m;
     },
     importText(ogl, defaults, text)
@@ -29194,9 +29238,17 @@ const CmdVersion =
 {
     LOG:
     [
-        { v:'2.0.4', date:'10/12/2026', changes:
+        { v:'2.0.5', date:'10/12/2026', changes:
         [
-            '🛠 Correcção: desaparece o aviso vermelho «404 COMMAND parou» no simulador de combate do jogo aberto em página própria (standalone). Essas páginas não têm o menu nem o resto do layout normal do jogo, por isso o script fica simplesmente quieto nelas em vez de rebentar no arranque. Nas páginas normais está tudo igual, e o aviso continua a aparecer nos erros a sério.',
+            '🤝 Definições › PNA: a zona de PNA nas Definições passa a mostrar a lista de consulta agrupada — «Alianças» e «Jogadores» em grupos separados, cada um com a sua contagem — para veres num relance com quem tens PNA.',
+            '⏱ Correcção: ligar «Mostrar temporizadores dos planetas» já não faz desaparecer o design da aliança da lista de planetas (a classe do design estava a ser usada como interruptor dos temporizadores), e os temporizadores passam a aparecer logo no arranque, em todas as páginas.',
+            '🔑 Correcção: restaurar uma cópia de definições antigas volta a repor também o código PTRE, e as cópias de segurança feitas a partir desta versão já o incluem.',
+        ] },
+        { v:'1.0.54', date:'10/12/2026', changes:
+        [
+            '🤝 Definições › PNA: a lista de pactos passa a aparecer AGRUPADA e rotulada — «Alianças» e «Jogadores» em grupos separados, cada um com a sua contagem — para consultares num relance com quem tens PNA. O × de cada entrada continua a tirá-la da lista, e os campos para adicionar ficam iguais.',
+            '⏱ Correção: ligar «Mostrar temporizadores dos planetas» já não faz desaparecer o design da aliança da lista de planetas. O design fica sempre posto e os temporizadores são um extra puro (antes, a mesma classe que escondia os temporizadores era a do design — ligar um desligava o outro). Os números dos temporizadores também passam a aparecer logo ao abrir a página, sem esperar por uma atualização de dados.',
+            '🔑 Correção: a chave da equipa PTRE volta em todos os restauros — as cópias de segurança novas passam a incluí-la, restaurar uma cópia repõe-na, e importar definições também (antes só entrava se não houvesse nenhuma). Se a cópia/importação não trouxer chave, a que tens fica como está.',
         ] },
         { v:'1.0.53', date:'10/12/2026', changes:
         [
