@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.0
+// @version         2.0.1
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND: PNA, cartões compactos, setas exteriores e atalhos de frota corrigidos · 1.0.44 (simplificação do painel de espionagem + lembrete «por reciclar» do simulador; 1.0.43 intacta)
@@ -22744,16 +22744,50 @@ const CmdSim =
             lost:Object.fromEntries(Object.entries(lostShips).map(([k, v]) => [k, v / runs])),
             lostMax,
         };
-        // 404 5.4.3.107: recicladores para os destroços que sobram (+10% de margem, porque os destroços variam de combate para combate)
+        // 404 1.0.50 · a conta da reciclagem faz-se TODA no recPlan (função única):
+        // campo de destroços → o que as Ceifeiras trazem durante o ataque → o que
+        // fica para os recicladores → deutério (ida e volta) → valor líquido. O
+        // simulador, o «Preencher no envio» e o lembrete «por reciclar» lêem todos
+        // os números daqui — nunca de fórmulas paralelas. (Até à 1.0.49 a conta
+        // vivia aqui: recicladores sobre o resto já líquido das Ceifeiras, com a
+        // margem de +10% de sempre — o recPlan mantém exactamente esses números.)
         res.debrisRaw = debrisRaw / runs;
         res.reaperMSU = reaperMSU / runs;
         res.reaperRaw = reaperRaw / runs;
-        const recCap = ctx.capacity[209] || this.U[209][5];
-        res.recyclers = res.debrisRaw > 0 ? Math.ceil(res.debrisRaw * 1.1 / Math.max(1, recCap)) : 0;
-        res.recFuelDeut = res.recyclers ? this.fuel(ctx, { 209:res.recyclers }) : 0;
-        res.recFuelMSU = msu(0, 0, res.recFuelDeut);
+        const plan = this.recPlan(ctx, { fieldRaw:res.debrisRaw + res.reaperRaw, reaperRaw:res.reaperRaw, fieldMSU:res.debrisMSU, reaperMSU:res.reaperMSU });
+        res.recPlan = plan;
+        res.recyclers = plan.recyclers;
+        res.recFuelDeut = plan.fuelDeut;
+        res.recFuelMSU = plan.fuelMSU;
         res.net = res.lootMSU + (ctx.countDebris ? res.debrisMSU - res.recFuelMSU : 0) - res.lossMSU - res.fuelMSU;
         return res;
+    },
+
+    // 404 1.0.50 · A conta única da reciclagem. Entradas (médias da simulação):
+    // fieldRaw/reaperRaw = destroços totais e o que as Ceifeiras recolhem durante
+    // o ataque (metal+cristal, unidades brutas); fieldMSU/reaperMSU = os mesmos
+    // valores em MSU. A recolha das Ceifeiras já vem limitada de evaluate() (até
+    // 25% do campo e à carga das Ceifeiras sobreviventes — modelo 1.0.36, com a
+    // divisão metal/cristal proporcional à do campo); aqui só se fecha a conta:
+    // resto → recicladores (teto, margem de +10% porque os destroços variam de
+    // combate para combate; capacidade do Reciclador = ctx.capacity[209], a real
+    // com Hiperespaço e bónus LF, ou a base U[209][5]=20000) → deutério pela MESMA
+    // fuel() do ataque → líquido = valor do campo − deutério em MSU (rácio das
+    // definições, 3:2:1 por omissão). Sem Ceifeiras (reaperRaw 0), os números são
+    // exactamente os de sempre.
+    recPlan(ctx, a)
+    {
+        const fieldRaw = Math.max(0, a?.fieldRaw || 0);
+        const reaperRaw = Math.min(fieldRaw, Math.max(0, a?.reaperRaw || 0));
+        const restRaw = fieldRaw - reaperRaw;
+        const fieldMSU = Math.max(0, a?.fieldMSU || 0);
+        const reaperMSU = Math.min(fieldMSU, Math.max(0, a?.reaperMSU || 0));
+        const restMSU = fieldMSU - reaperMSU;
+        const recCap = (ctx && ctx.capacity && ctx.capacity[209]) || this.U[209][5];
+        const recyclers = restRaw > 0 ? Math.ceil(restRaw * 1.1 / Math.max(1, recCap)) : 0;
+        const fuelDeut = recyclers ? this.fuel({ distance:ctx?.distance || 0, speedPct:ctx?.speedPct || 100, shipSpeed:ctx?.shipSpeed || {}, shipFuel:ctx?.shipFuel || {} }, { 209:recyclers }) : 0;
+        const fuelMSU = Util.getMSU(0, 0, fuelDeut, ctx?.ratio || '3:2:1');
+        return { fieldRaw, reaperRaw, restRaw, fieldMSU, reaperMSU, restMSU, recyclers, fuelDeut, fuelMSU, netMSU:fieldMSU - fuelMSU };
     },
 
     // deutério da viagem (ida e volta), fórmula do OGame à velocidade escolhida
@@ -22931,6 +22965,23 @@ const CmdSim =
         return [...ok, ...bad];
     },
 
+    // 404 1.0.50 · dados reais das naves (capacidade com Hiperespaço + bónus LF,
+    // velocidade e consumo): UMA construção só, usada pelo contexto do simulador
+    // e pelo recFuelFrom do lembrete — antes vivia dentro de context().
+    shipMaps(ogl)
+    {
+        const myT = this.myTechs(ogl);
+        const capacity = {}, shipSpeed = {}, shipFuel = {};
+        Object.keys(this.U).forEach(id =>
+        {
+            const u = this.U[id];
+            capacity[id] = ogl.db.shipsCapacity?.[id] || Math.round((u[5] || 0) * (1 + 0.05 * (myT[114] || 0)) * (1 + (ogl.db.lfBonuses?.[id]?.cargo || 0) / 100));
+            shipSpeed[id] = ogl.db.shipsData?.[id]?.speed || u[6] || 0;
+            shipFuel[id] = ogl.db.shipsData?.[id]?.fuel ?? u[7] ?? 0;
+        });
+        return { capacity, shipSpeed, shipFuel };
+    },
+
     // ---------------------------------------------------------------- contexto (alvo + origem)
     context(ogl, intel, originID, opts)
     {
@@ -22947,14 +22998,7 @@ const CmdSim =
         const pctB = opts.defBonus === 'mine' ? myB : opts.defBonus === 'zero' ? {} : (rep ? rep.bonus : {});
         const origin = ogl.db.myPlanets[originID] || {};
         const originCoords = origin.coords || ogl.currentPlanet?.obj?.coords;
-        const capacity = {}, shipSpeed = {}, shipFuel = {};
-        Object.keys(this.U).forEach(id =>
-        {
-            const u = this.U[id];
-            capacity[id] = ogl.db.shipsCapacity?.[id] || Math.round((u[5] || 0) * (1 + 0.05 * (myT[114] || 0)) * (1 + (ogl.db.lfBonuses?.[id]?.cargo || 0) / 100));
-            shipSpeed[id] = ogl.db.shipsData?.[id]?.speed || u[6] || 0;
-            shipFuel[id] = ogl.db.shipsData?.[id]?.fuel ?? u[7] ?? 0;
-        });
+        const { capacity, shipSpeed, shipFuel } = this.shipMaps(ogl);
         const ratio = ogl.db.options?.msu || '3:2:1';
         const ageH = Math.max(0, (Date.now() - (intel.time || Date.now())) / 3600000);
         const scale = opts.resScale || 1;
@@ -22978,6 +23022,8 @@ const CmdSim =
     // são precisos, mas o número perde-se ao ir para o envio de frota. O trabalho
     // fica guardado (GM) até enviares ou descartares — nunca é enviado nada sozinho,
     // e a Reciclar só existe depois do combate (o campo de destroços ainda não existe).
+    // 404 1.0.50 · o trabalho guarda a conta completa do recPlan (campo total, a
+    // parte das Ceifeiras, recicladores líquidos, deutério e líquido em MSU).
     recKey(ogl) { return `${ogl.DBName}_recycleJobs`; },
     recJobs(ogl)
     {
@@ -23008,6 +23054,24 @@ const CmdSim =
         if(s.best && s.best.n >= needed) return `tens ${fn(s.best.n)} em ${s.best.label}`;
         if(s.best) return `nenhum planeta tem ${fn(needed)} — o que mais tem é ${s.best.label} (${fn(s.best.n)})`;
         return 'não tens recicladores em nenhum planeta/lua';
+    },
+    // 404 1.0.50 · deutério (ida e volta) de mandar N recicladores DE um planeta/
+    // lua concreto para umas coordenadas: a origem do lembrete é onde os
+    // recicladores estão (recSource), que pode não ser a origem do ataque. Usa a
+    // MESMA fuel() e os MESMOS shipMaps do simulador — sem fórmula paralela. É
+    // uma estimativa (a velocidade real escolhe-se no envio), por isso o
+    // lembrete mostra «≈». Devolve 0 quando não dá para calcular.
+    recFuelFrom(ogl, originID, coords, n)
+    {
+        try
+        {
+            if(!n || n <= 0 || !coords) return 0;
+            const from = ogl.db.myPlanets?.[originID]?.coords;
+            if(!from) return 0;
+            const maps = this.shipMaps(ogl);
+            return this.fuel({ distance:this.distance(ogl, from, coords), speedPct:100, shipSpeed:maps.shipSpeed, shipFuel:maps.shipFuel }, { 209:n });
+        }
+        catch(e) { return 0; }
     },
     availableAt(ogl, originID)
     {
@@ -23434,6 +23498,8 @@ const CmdSim =
         // 404 1.0.44 · lembrete «por reciclar»: ao preencher o envio, guarda-se o
         // trabalho (a delegação sobrevive aos re-renders do .dk_simOut); ao ir
         // recolher pela Galáxia, limpa-se. Nada é enviado sozinho.
+        // 404 1.0.50: o trabalho guarda a conta completa do recPlan (campo total,
+        // o que as Ceifeiras trazem, o líquido) — o lembrete mostra os mesmos números.
         box.addEventListener('click', ev =>
         {
             const fill = ev.target.closest?.('a.dk_simFill');
@@ -23443,7 +23509,7 @@ const CmdSim =
                 if(n > 0)
                 {
                     const flight = parseInt(fill.dataset.flight || '0') || 0;
-                    this.recAdd(ogl, { coords, type, recyclers:n, debris:parseInt(fill.dataset.debris || '0') || 0, fuel:parseInt(fill.dataset.fuel || '0') || 0, originID:fill.dataset.origin || st.originID, flight, attackAt:flight ? Date.now() + flight * 1000 : null });
+                    this.recAdd(ogl, { coords, type, recyclers:n, debris:parseInt(fill.dataset.debris || '0') || 0, fuel:parseInt(fill.dataset.fuel || '0') || 0, fieldRaw:parseInt(fill.dataset.field || '0') || 0, reaperRaw:parseInt(fill.dataset.reaper || '0') || 0, fieldMSU:parseInt(fill.dataset.fieldmsu || '0') || 0, reaperMSU:parseInt(fill.dataset.reapermsu || '0') || 0, netMSU:parseInt(fill.dataset.net || '0') || 0, originID:fill.dataset.origin || st.originID, flight, attackAt:flight ? Date.now() + flight * 1000 : null });
                 }
                 return; // deixa navegar para o envio
             }
@@ -23454,7 +23520,7 @@ const CmdSim =
     },
     footNote(ctx)
     {
-        return `<div class="dk_simNote">Valores em MSU (${ctx.ratio}), médias de várias simulações. Lucro = saque${ctx.countDebris ? ' + destroços − deutério dos recicladores' : ''} − naves perdidas − deutério do ataque. Os recicladores só podem ser enviados depois do combate, quando o campo de destroços existe. Só é "melhor" uma frota que ganha em ≥95% das simulações. O envio é sempre feito por ti. As defesas destruídas reconstroem-se a 70% (85% se o defensor tiver Engenheiro) e não dão destroços — para atacar outra vez, conta com ~70% da defesa de volta. As Ceifeiras sobreviventes recolhem até 25% dos destroços sem recicladores (só contra jogadores).${ctx.techsKnown ? '' : ' ⚠ Técnicas do defensor desconhecidas: assumi as tuas.'}</div>`;
+        return `<div class="dk_simNote">Valores em MSU (${ctx.ratio}), médias de várias simulações. Lucro = saque${ctx.countDebris ? ' + destroços − deutério dos recicladores' : ''} − naves perdidas − deutério do ataque. Os recicladores só podem ser enviados depois do combate, quando o campo de destroços existe. O número de recicladores já desconta o que as Ceifeiras recolhem durante o ataque, e o deutério deles é o da viagem (ida e volta). Só é "melhor" uma frota que ganha em ≥95% das simulações. O envio é sempre feito por ti. As defesas destruídas reconstroem-se a 70% (85% se o defensor tiver Engenheiro) e não dão destroços — para atacar outra vez, conta com ~70% da defesa de volta. As Ceifeiras sobreviventes recolhem até 25% dos destroços sem recicladores (só contra jogadores).${ctx.techsKnown ? '' : ' ⚠ Técnicas do defensor desconhecidas: assumi as tuas.'}</div>`;
     },
     render(ogl, ctx, list, coords, type, title, noNote)
     {
@@ -23482,6 +23548,7 @@ const CmdSim =
                 ${e.recyclers ? (() =>
                 {
                     const have = parseInt(ogl.db.myPlanets?.[ctx.originID]?.[209]) || 0;
+                    const rp = e.recPlan || { fieldRaw:(e.debrisRaw || 0) + (e.reaperRaw || 0), reaperRaw:e.reaperRaw || 0, restRaw:e.debrisRaw || 0, fieldMSU:e.debrisMSU || 0, reaperMSU:e.reaperMSU || 0, restMSU:(e.debrisMSU || 0) - (e.reaperMSU || 0), recyclers:e.recyclers || 0, fuelDeut:e.recFuelDeut || 0, netMSU:(e.debrisMSU || 0) - (e.recFuelMSU || 0) };
                     // 404 5.4.3.109: o jogo só deixa a missão Reciclar quando o campo de destroços já existe (depois do combate).
                     // Por isso: mostra quantos são precisos e quanto demoram, e abre a Galáxia desse sistema para recolher depois
                     const galUrl = `https://${window.location.host}/game/index.php?page=ingame&component=galaxy&cp=${ctx.originID}&galaxy=${g}&system=${s}&position=${p}`;
@@ -23491,11 +23558,12 @@ const CmdSim =
                         <span style="color:#bbf7d0;font-size:12px;font-weight:700">♻ Recicladores a enviar</span>
                         <span style="color:#fff;font-size:17px;font-weight:900">${fn(e.recyclers)}</span>
                         <span style="color:${have >= e.recyclers ? '#bbf7d0' : '#fecaca'};font-size:12px">${have >= e.recyclers ? `✔ tens ${fn(have)}` : `⚠ só tens ${fn(have)}`}</span></div>
-                        <div>♻ Recicladores a enviar: <span class="dk_recN">${fn(e.recyclers)}</span> para ~${f(e.debrisRaw)} de destroços (metal+cristal) · deutério ${fn(e.recFuelDeut)} · viagem ${hm(tRec)} · ${have >= e.recyclers ? `tens ${fn(have)} neste planeta ✔` : `<span style="color:#f87171">só tens ${fn(have)} neste planeta</span> · ${this.recSourceText(ogl, e.recyclers)}`}</div>
+                        ${rp.reaperRaw > 0 ? `<div>🌾 Destroços esperados ~${f(rp.fieldMSU)} MSU: as <b>Ceifeiras trazem ~${f(rp.reaperMSU)}</b> durante o ataque; ficam ~${f(rp.restMSU)} MSU (~${f(rp.restRaw)} metal+cristal) para os recicladores.</div>` : ''}
+                        <div>♻ Recicladores a enviar: <span class="dk_recN">${fn(rp.recyclers)}</span> para ~${f(rp.restRaw)} de destroços (metal+cristal) · ≈ ${fn(rp.fuelDeut)} deutério (ida e volta) · destroços líquidos ~${f(rp.netMSU)} MSU · viagem ${hm(tRec)} · ${have >= e.recyclers ? `tens ${fn(have)} neste planeta ✔` : `<span style="color:#f87171">só tens ${fn(have)} neste planeta</span> · ${this.recSourceText(ogl, e.recyclers)}`}</div>
                         <small>O jogo só deixa enviar a missão Reciclar depois do combate (quando o campo de destroços já existe). Quando o ataque chegar, abre a Galáxia e carrega em "Recolher" no campo de destroços.</small>
                         <a class="ogl_button dk_simSend dk_simGal" data-rec-coords="${coords}" href="${galUrl}">🌌 Abrir a Galáxia · enviar ♻ ${fn(e.recyclers)} recicladores</a></div>`;
                 })() : ''}
-                <a class="ogl_button dk_simSend dk_simFill" data-rec="${e.recyclers || 0}" data-debris="${Math.round(e.debrisRaw || 0)}" data-fuel="${Math.round(e.recFuelDeut || 0)}" data-flight="${Math.round(t)}" data-origin="${ctx.originID}" href="${url}">🚀 Preencher no envio de frota</a></div>`;
+                <a class="ogl_button dk_simSend dk_simFill" data-rec="${e.recyclers || 0}" data-debris="${Math.round(e.debrisRaw || 0)}" data-fuel="${Math.round(e.recFuelDeut || 0)}" data-field="${Math.round(e.recPlan?.fieldRaw || 0)}" data-reaper="${Math.round(e.reaperRaw || 0)}" data-fieldmsu="${Math.round(e.recPlan?.fieldMSU || 0)}" data-reapermsu="${Math.round(e.reaperMSU || 0)}" data-net="${Math.round(e.recPlan?.netMSU || 0)}" data-flight="${Math.round(t)}" data-origin="${ctx.originID}" href="${url}">🚀 Preencher no envio de frota</a></div>`;
         }).join('') + (noNote ? '' : this.footNote(ctx));
     },
     style()
@@ -28026,13 +28094,20 @@ const CmdHub =
             jobs.slice(0, 3).forEach(j =>
             {
                 const src = CmdSim.recSource(ogl, j.recyclers);
+                // 404 1.0.50 · os MESMOS números do simulador (recPlan): o deutério
+                // calcula-se da origem onde os recicladores estão (src.best), com a
+                // fuel() partilhada; o líquido é o valor do campo − esse deutério.
+                // Trabalhos antigos (sem a conta completa) caem para o que têm.
+                const fuelDeut = src.best && src.best.n >= j.recyclers ? (CmdSim.recFuelFrom(ogl, src.best.id, j.coords, j.recyclers) || j.fuel || 0) : (j.fuel || 0);
+                const netMSU = j.fieldMSU ? j.fieldMSU - Util.getMSU(0, 0, fuelDeut, ogl.db.options?.msu || '3:2:1') : (j.netMSU || 0);
+                const splitTxt = j.reaperRaw > 0 && j.fieldMSU ? `destroços ~${f(j.fieldMSU)} MSU — as Ceifeiras trazem ~${f(j.reaperMSU || 0)} no ataque; ficam ~${f(j.debris)} (metal+cristal) para reciclar · ` : `~${f(j.debris)} de destroços (metal+cristal) · `;
                 const srcTxt = src.best && src.best.n >= j.recyclers ? `tens ${f(src.best.n)} em ${src.best.label}` : (src.best ? `o que mais tem é ${src.best.label} (${f(src.best.n)}) — faltam ${f(j.recyclers - src.best.n)}` : 'não tens recicladores em nenhum planeta/lua');
                 const arrived = j.attackAt ? now > j.attackAt : null;
                 const when = j.attackAt ? (arrived ? 'o ataque já chegou — podes enviar a Reciclar' : `ataque chega ~${new Date(j.attackAt).toLocaleTimeString('pt-PT', { hour:'2-digit', minute:'2-digit' })} — só depois disso`) : 'envia a Reciclar quando o combate acabar';
                 const [g, s, p] = String(j.coords).split(':');
                 const galUrl = `https://${location.host}/game/index.php?page=ingame&component=galaxy${curCp ? `&cp=${curCp}` : ''}&galaxy=${g}&system=${s}&position=${p}`;
                 row(arrived ? 'red' : 'orange', '♻', `Por reciclar: ${f(j.recyclers)} recicladores para [${j.coords}]`,
-                    `~${f(j.debris)} de destroços (metal+cristal) · ${srcTxt} · ${when}. O jogo só deixa Reciclar depois do combate.`,
+                    `${splitTxt}${f(j.recyclers)} recicladores · ≈ ${f(fuelDeut)} deutério (ida e volta)${netMSU ? ` · destroços líquidos ~${f(netMSU)} MSU` : ''} · ${srcTxt} · ${when}. O jogo só deixa Reciclar depois do combate.`,
                     { href:galUrl, label:'🌌 Abrir Galáxia' }, j.id);
             });
         }
@@ -28771,10 +28846,15 @@ const CmdVersion =
 {
     LOG:
     [
-        { v:'2.0.0', date:'10/12/2026', changes:
+        { v:'2.0.1', date:'10/12/2026', changes:
         [
-            '🔄 Nova numeração para activar as actualizações automáticas através do GitHub: a partir de agora, as versões novas chegam sozinhas pelo Tampermonkey.',
-            'Inclui tudo da 1.0.49: a «Sugestão 404» ao desbloquear um espaço de investigação, as definições guardadas entre actualizações, e este selo da versão com o painel «O que mudou».',
+            '♻ A conta da reciclagem completa e visível: os destroços divididos entre o que as Ceifeiras trazem durante o ataque e o que fica para os recicladores.',
+            'Inclui tudo da 1.0.50: o lembrete «por reciclar» mostra os recicladores exactos e o deutério da viagem calculado do planeta onde estão os recicladores.',
+        ] },
+        { v:'1.0.50', date:'10/12/2026', changes:
+        [
+            '♻ Reciclagem com a conta completa: o número de recicladores já desconta o que as Ceifeiras recolhem durante o ataque — no simulador vês a divisão (destroços esperados → o que as Ceifeiras trazem → o que fica para reciclar), o deutério da viagem dos recicladores (ida e volta) e o valor líquido dos destroços.',
+            'O lembrete «Por reciclar» do painel de atenção mostra os mesmos números: recicladores, ≈ deutério calculado do planeta onde eles estão, e o líquido em MSU.',
         ] },
         { v:'1.0.49', date:'10/12/2026', changes:
         [
