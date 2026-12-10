@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.7
+// @version         2.0.8
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND: PNA, cartões compactos, setas exteriores e atalhos de frota corrigidos · 1.0.44 (simplificação do painel de espionagem + lembrete «por reciclar» do simulador; 1.0.43 intacta)
@@ -19303,6 +19303,9 @@ class TechManager extends Manager
         // 1.0.56 · mas o detalhe já não fica sem NENHUM botão 404: o botão de
         // planeamento (≡ «Adicionar à lista de tarefas») passa a existir também
         // nestes edifícios — ver checkGameCostsDetail().
+        // 1.0.57 · e já não fica limitado ao próximo nível: os botões de nível
+        // também existem, sempre com os valores que o próprio jogo rende para
+        // o nível escolhido — ver checkGameCostsDetail().
         if(!Datafinder.getTech(id)) { this.checkGameCostsDetail(id, details); return; }
 
         if(details.querySelector('.shipyardSelection'))
@@ -19587,43 +19590,250 @@ class TechManager extends Manager
     // quando os custos são CALCULADOS para o nível saltado; com custos LIDOS do
     // detalhe, a entrada é a do nível que o detalhe mostra, com os custos que
     // o detalhe mostra.
+    // 1.0.57 · correcção do Ricardo: «o jogo dá-te os valores de cada evolução» —
+    // o planeamento nestes detalhes já não fica limitado ao próximo nível por
+    // faltarem tabelas internas. Os botões de nível (‹ ✕ ›) passam a existir como
+    // nos edifícios normais, mas os valores são SEMPRE os que o próprio jogo
+    // rende — nunca calculados a partir de tabelas do 404 (que não existem para
+    // estas tecnologias). Auditoria (relatório 1.0.57): o detalhe é pedido ao
+    // endpoint do próprio jogo só com {technology:id} (é o pedido que o jogo faz
+    // ao abri-lo) e o servidor rende os custos de UM nível — o da próxima
+    // evolução no estado actual da conta; o jogo não tem stepping de níveis no
+    // detalhe nem expõe custos por nível para estas tecnologias. Por isso, ao
+    // mudar o nível escolhido, o 404 volta a pedir a rendição ao jogo
+    // (dkGameFetchLevel) e lê nível + custos do HTML que o jogo devolve:
+    // · se o jogo render o nível escolhido (acontece quando o estado da conta
+    //   avança — ex.: a evolução anterior entrou em fila ou terminou), o bloco
+    //   .costs passa a mostrar ESSE HTML do jogo (guardado em cache por nível,
+    //   nesta sessão de detalhe) e o ≡ adiciona o nível escolhido com esses
+    //   custos — como nos edifícios normais, o ≡ usa o nível escolhido, não
+    //   apenas o próximo;
+    // · se o jogo continuar a render o nível que já mostrava, o nível escolhido
+    //   fica sem valores do jogo: a nota por baixo dos botões diz isso mesmo e
+    //   o ≡ avisa e NÃO adiciona esse nível — nenhum valor é inventado.
+    // Divergências face aos edifícios normais, assumidas e visíveis: o título
+    // do nível (.information .level) NÃO é reescrito (nos normais o
+    // displayLevel escreve lá o intervalo) — o nível escolhido aparece numa
+    // etiqueta na própria linha de botões; e a linha de informação (.narrow)
+    // continua a ser a do nível rendido pelo jogo.
     checkGameCostsDetail(id, details)
     {
         const anchor = details.querySelector('.sprite') || details.querySelector('.sprite_large');
         if(!anchor) return;
-        if(anchor.querySelector('.ogl_actions .dk_gameTodo')) return; // o mesmo detalhe outra vez (re-render): não duplicar o botão
 
         this.levelOffset = 0;
         this.initialLevel = parseInt(details.querySelector('.information .level')?.getAttribute('data-value') || 0);
 
         if(!(this.initialLevel > 0)) return;
 
+        if(anchor.querySelector('.ogl_actions .dk_gameTodo'))
+        {
+            // o mesmo detalhe outra vez (re-render interno do mesmo DOM): não
+            // duplicar os botões — só ressincronizar o estado visual
+            if(this.dkGameId === id) this.dkGameSyncUi(details);
+            return;
+        }
+
+        // estado do planeamento com valores do jogo (1.0.57)
+        this.dkGameId = id;
+        this.dkGameRendered = this.initialLevel; // o nível que o jogo rendeu neste detalhe
+        this.dkGameChosen = this.initialLevel;   // o nível escolhido com os botões de nível
+        this.dkGameCache = {};                    // nível -> { costs, html } TAL COMO o jogo os rendeu
+        this.dkGameTried = {};                    // níveis já pedidos ao jogo nesta sessão de detalhe
+        this.dkGameFetching = 0;                  // nível com pedido de rendição em curso (0 = nenhum)
+        this.dkGameXhr = null;
+
+        const renderedCosts = this.gameCostsFromDetail(details);
+        if(renderedCosts) this.dkGameCache[this.dkGameRendered] = { costs:renderedCosts, html:details.querySelector('.costs')?.innerHTML ?? null };
+
         const actions = Util.addDom('div', { parent:anchor, class:'ogl_actions' });
 
+        Util.addDom('div', { parent:actions, class:'material-icons ogl_button dk_gamePrev', child:'chevron_left', onclick:() =>
+        {
+            if(this.dkGameChosen > 1)
+            {
+                this.dkGameChosen--;
+                this.dkGameShowChosen(details);
+            }
+        }});
+
+        Util.addDom('div', { parent:actions, class:'material-icons ogl_button dk_gameReset', child:'close', onclick:() =>
+        {
+            this.dkGameChosen = this.dkGameRendered;
+            this.dkGameShowChosen(details);
+        }});
+
+        Util.addDom('div', { parent:actions, class:'material-icons ogl_button dk_gameNext', child:'chevron_right', onclick:() =>
+        {
+            this.dkGameChosen++;
+            this.dkGameShowChosen(details);
+        }});
+
+        this.dkGameLevelLabel = Util.addDom('span', { parent:actions, class:'dk_gameLevel', style:'align-self:center; padding:0 3px; font-size:11px; opacity:.85;' });
+
+        // 1.0.20 · o ≡ SÓ adiciona à lista de tarefas do planeta — nunca foi um
+        // atalho de envio (teste ao vivo 09.12.2026). O título deixa isso claro.
         const btn = Util.addDom('div', { parent:actions, class:'material-icons ogl_button dk_gameTodo', child:'lists', title:'Adicionar à lista de tarefas', onclick:e =>
         {
-            const costs = this.gameCostsFromDetail(details);
+            const entry = this.dkGameCache[this.dkGameChosen];
 
-            if(!costs)
+            if(!entry)
             {
-                this.ogl._notification.addToQueue('404: não consegui ler os custos deste edifício no detalhe do jogo — nada foi adicionado à lista de tarefas.', false);
+                if(this.dkGameChosen === this.dkGameRendered)
+                {
+                    this.ogl._notification.addToQueue('404: não consegui ler os custos deste edifício no detalhe do jogo — nada foi adicionado à lista de tarefas.', false);
+                }
+                else
+                {
+                    this.ogl._notification.addToQueue(`404: o jogo não mostra os custos do nível ${this.dkGameChosen} neste detalhe (só os do nível ${this.dkGameRendered}) — nada foi adicionado. Os valores de cada evolução são os que o jogo rende quando ela é a próxima.`, false);
+                }
                 return;
             }
 
             const todoData = {};
 
-            todoData[this.initialLevel] = {};
-            todoData[this.initialLevel].level = this.initialLevel;
-            todoData[this.initialLevel].id = id;
-            todoData[this.initialLevel].metal = costs.metal;
-            todoData[this.initialLevel].crystal = costs.crystal;
-            todoData[this.initialLevel].deut = costs.deut;
+            todoData[this.dkGameChosen] = {};
+            todoData[this.dkGameChosen].level = this.dkGameChosen;
+            todoData[this.dkGameChosen].id = id;
+            todoData[this.dkGameChosen].metal = entry.costs.metal;
+            todoData[this.dkGameChosen].crystal = entry.costs.crystal;
+            todoData[this.dkGameChosen].deut = entry.costs.deut;
 
             this.addToTodolist(todoData);
-            e.target.classList.add('ogl_active');
+            this.dkGameSyncUi(details);
         }});
 
-        if(this.ogl.currentPlanet.obj.todolist?.[id]?.[this.initialLevel]) btn.classList.add('ogl_active');
+        this.dkGameTodoBtn = btn;
+        this.dkGameNote = Util.addDom('div', { parent:details, class:'dk_gameNote', style:'display:none; margin:6px 10px; font-size:11px; opacity:.85;' });
+
+        this.dkGameSyncUi(details);
+    }
+
+    // 1.0.57 · mostra o nível escolhido com os valores do jogo: se esse nível já
+    // foi rendido pelo jogo nesta sessão de detalhe (cache), o bloco de custos
+    // passa a mostrar o HTML que o próprio jogo rendeu para ele; se ainda não
+    // foi, pede-se a rendição ao jogo (dkGameFetchLevel). Sem valores do jogo
+    // para o nível escolhido, os custos visíveis continuam a ser os do nível
+    // rendido e a nota diz isso mesmo — nada é calculado nem inventado.
+    dkGameShowChosen(details)
+    {
+        const entry = this.dkGameCache[this.dkGameChosen];
+
+        if(entry)
+        {
+            this.dkGameApplyCosts(details, entry);
+            this.dkGameSyncUi(details);
+            return;
+        }
+
+        this.dkGameSyncUi(details);
+
+        if(!this.dkGameTried[this.dkGameChosen]) this.dkGameFetchLevel(details);
+    }
+
+    // 1.0.57 · troca o conteúdo do bloco de custos pelo HTML que o próprio jogo
+    // rendeu para o nível dado. Os valores não são reescritos pelo 404: é a
+    // rendição do jogo, tal e qual, vinda do detalhe aberto ou da resposta do
+    // endpoint do jogo.
+    dkGameApplyCosts(details, entry)
+    {
+        const costsEl = details.querySelector('.costs');
+        if(costsEl && entry.html !== null && entry.html !== undefined && costsEl.innerHTML !== entry.html) costsEl.innerHTML = entry.html;
+    }
+
+    // 1.0.57 · pede ao jogo a rendição do detalhe desta tecnologia — o mesmo
+    // pedido que o jogo faz ao abri-lo (endpoint do technologyDetails, só com
+    // {technology:id}) — e lê nível + custos do HTML devolvido. O jogo rende o
+    // nível que o estado da conta dita: se for o nível escolhido, os valores
+    // entram na cache e passam a ser os visíveis; se não for, fica rendido o
+    // que o jogo der e o nível escolhido continua sem valores do jogo.
+    dkGameFetchLevel(details)
+    {
+        const id = this.dkGameId;
+        const chosen = this.dkGameChosen;
+        this.dkGameTried[chosen] = true;
+
+        const td = (typeof unsafeWindow !== 'undefined') ? unsafeWindow['technologyDetails'] : null;
+        const endpoint = td?.technologyDetailsEndpoint;
+
+        if(!endpoint || typeof $ === 'undefined' || !$.ajax)
+        {
+            this.dkGameSyncUi(details);
+            return;
+        }
+
+        if(this.dkGameXhr?.abort) this.dkGameXhr.abort();
+
+        this.dkGameFetching = chosen;
+        this.dkGameSyncUi(details);
+
+        const xhr = $.ajax({ url:endpoint, data:{ technology:id } });
+        this.dkGameXhr = xhr;
+
+        xhr.done(data =>
+        {
+            if(this.dkGameFetching === chosen) this.dkGameFetching = 0;
+            if(this.dkGameId !== id) return; // o detalhe aberto já é outro
+
+            try
+            {
+                const json = JSON.parse(data);
+
+                if(json.status !== 'failure')
+                {
+                    const html = json.content?.[json.target];
+
+                    if(html)
+                    {
+                        let root = null;
+                        try { const parsed = new DOMParser().parseFromString(html, 'text/html'); root = parsed.body || parsed; } catch(error) { root = null; }
+                        if(!root || !root.querySelector) { const div = document.createElement('div'); div.innerHTML = html; root = div; }
+
+                        const lvl = parseInt(root.querySelector('.information .level')?.getAttribute('data-value') || 0);
+                        const costs = lvl > 0 ? this.gameCostsFromDetail(root) : null;
+
+                        if(lvl > 0 && costs) this.dkGameCache[lvl] = { costs:costs, html:root.querySelector('.costs')?.innerHTML ?? null };
+                        if(lvl === this.dkGameChosen && this.dkGameCache[lvl]) this.dkGameApplyCosts(details, this.dkGameCache[lvl]);
+                    }
+                }
+            }
+            catch(error) { /* rendição ilegível: fica o que o jogo já mostrava */ }
+
+            this.dkGameSyncUi(details);
+        });
+    }
+
+    // 1.0.57 · ressincroniza a parte visual do planeamento com valores do jogo:
+    // a etiqueta do nível escolhido, a nota (quando o nível escolhido não tem
+    // valores do jogo visíveis) e o estado activo do ≡. Não toca nos custos.
+    dkGameSyncUi(details)
+    {
+        if(this.dkGameLevelLabel) this.dkGameLevelLabel.textContent = `Nível ${this.dkGameChosen}`;
+
+        if(this.dkGameTodoBtn)
+        {
+            const inList = !!(this.ogl.currentPlanet.obj.todolist?.[this.dkGameId]?.[this.dkGameChosen]);
+            this.dkGameTodoBtn.classList.toggle('ogl_active', inList);
+        }
+
+        if(this.dkGameNote)
+        {
+            if(this.dkGameChosen === this.dkGameRendered || this.dkGameCache[this.dkGameChosen])
+            {
+                this.dkGameNote.style.display = 'none';
+                this.dkGameNote.textContent = '';
+            }
+            else if(this.dkGameFetching === this.dkGameChosen)
+            {
+                this.dkGameNote.style.display = '';
+                this.dkGameNote.textContent = `A pedir ao jogo os valores do nível ${this.dkGameChosen}…`;
+            }
+            else
+            {
+                this.dkGameNote.style.display = '';
+                this.dkGameNote.textContent = `Os custos visíveis são os do nível ${this.dkGameRendered} — os únicos que o jogo rende neste detalhe. O nível ${this.dkGameChosen} não tem valores do jogo para mostrar nem para adicionar.`;
+            }
+        }
     }
 
     // 1.0.56 · custos do próximo nível TAL COMO o jogo os mostra no detalhe
@@ -29488,9 +29698,13 @@ const CmdVersion =
 {
     LOG:
     [
-        { v:'2.0.7', date:'10/12/2026', changes:
+        { v:'2.0.8', date:'10/12/2026', changes:
         [
-            '🏗 Correcção (reportada pelo Mike VcDx): o botão de planeamento ≡ «Adicionar à lista de tarefas» agora também aparece no detalhe dos edifícios novos do Orion — o SAI e os edifícios do Centro de Controlo (por exemplo, o Laboratório de Eletrólise de Lítio) — e adiciona o nível seguinte à lista de tarefas com os custos reais que o próprio jogo mostra nesse detalhe.',
+            '🎯 Edifícios do Orion (SAI e Centro de Controlo): o detalhe passa a ter o conjunto completo de botões de planeamento (‹ ✕ › ≡), como nos edifícios normais, usando só os valores que o próprio jogo rende para cada nível — o ≡ adiciona o nível escolhido à lista de tarefas com os custos reais do jogo. Para um nível que o jogo ainda não rendeu, o detalhe diz isso mesmo e não adiciona nada: nenhum custo é inventado.',
+        ] },
+        { v:'1.0.57', date:'10/12/2026', changes:
+        [
+            '🎯 Correção (pedido do Ricardo): nos edifícios novos do Orion (SAI e Centro de Controlo) o planeamento já não fica limitado ao próximo nível — os botões de nível ‹ › passam a existir como nos edifícios normais, e os valores usados são sempre os que o próprio jogo rende para o nível escolhido: ao mudar de nível, o 404 pede a rendição ao jogo e lê os custos do detalhe que o jogo devolve, e o ≡ adiciona o nível escolhido com esses custos. Nota honesta: o jogo rende um nível de cada vez (o da próxima evolução no estado da conta) — um nível que o jogo ainda não rendeu não tem valores para mostrar nem para adicionar, e aí o 404 avisa em vez de inventar números.',
         ] },
         { v:'1.0.56', date:'10/12/2026', changes:
         [
