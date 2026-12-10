@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.10
+// @version         2.0.11
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND: PNA, cartões compactos, setas exteriores e atalhos de frota corrigidos · 1.0.44 (simplificação do painel de espionagem + lembrete «por reciclar» do simulador; 1.0.43 intacta)
@@ -19935,7 +19935,7 @@ class TechManager extends Manager
         return { metal:metal, crystal:crystal, deut:deut };
     }
 
-    // 1.0.59 · detalhe INLINE dos edifícios do Orion (pedido do Ricardo,
+    // 1.0.60 · detalhe INLINE dos edifícios do Orion (pedido do Ricardo,
     // 10.12.2026 21:22, com prints): no separador «Centro de Controlo» da
     // página do Orion (component=orion), o detalhe de um edifício do Centro
     // de Controlo é rendido DENTRO da página — não é o technologyDetails em
@@ -19948,8 +19948,42 @@ class TechManager extends Manager
     // para o nível N» e os custos são os que o jogo mostra nesse detalhe
     // (lidos do DOM com o parser da 1.0.56 — ponto decimal nas abreviaturas
     // do jogo: «6.6M» = 6 600 000). Nada é calculado nem inventado e nada é
-    // clicado no detalhe do jogo: o botão «Iniciar com MN» é do jogo e o
-    // 404 nunca o toca — só mostra e planeia.
+    // clicado no detalhe do jogo: os botões «Melhorar»/«Iniciar com MN» são
+    // do jogo e o 404 nunca lhes toca — só mostra e planeia.
+    //
+    // 1.0.60 — a falha de VISIBILIDADE verificada AO VIVO (10.12.2026
+    // 21:39–21:41, 2.0.10 instalada): a página continha os quatro elementos
+    // dos botões (chevron_left/close/chevron_right/lists, com a dica
+    // «Adicionar à lista de tarefas») e no entanto NADA se via no detalhe.
+    // A 1.0.59 ancorava a linha na caixa da PRIMEIRA <img> do detalhe — que
+    // pode ser um ícone de custo, porque a subida ao contentor parava no
+    // primeiro antepassado com o nome do edifício e qualquer <img> (a
+    // coluna de informação, com os ícones dos custos, chega) — e nunca
+    // verificava o resultado: inseria e presumia. Uma linha absolutamente
+    // posicionada sobre uma caixinha de ícone (ou sobre uma caixa escondida
+    // ou substituída pelo jogo) existe no DOM e não se vê — foi o que
+    // aconteceu. A correcção tem três partes:
+    // (a) a âncora passa a ser a imagem PRINCIPAL do detalhe — a maior
+    //     <img> da caixa (dkInlineMainImage); ícones não servem de âncora,
+    //     e a subida ao contentor só pára numa caixa que tenha essa imagem;
+    // (b) VERIFICAÇÃO: depois de inserir, dkInlineRowOk confirma que a
+    //     linha está dentro do detalhe servido, ligada ao documento, sem
+    //     antepassados escondidos e com tamanho rendido a sério (largura
+    //     para os quatro botões). Se a âncora sobre a imagem falhar, a
+    //     tentativa é REMOVIDA e a linha entra como bloco em fluxo normal
+    //     no topo da caixa do detalhe (dk_inlineFlow) — visível por
+    //     construção. Nunca fica uma cópia invisível para trás;
+    // (c) o varrimento de 3 s trata «detalhe presente E (linha em falta OU
+    //     linha não visível)» como precisa-de-inserção e repõe exactamente
+    //     um conjunto visível (a 1.0.59 nem confirmava que a linha ainda
+    //     existia). E um «detalhe» que o próprio jogo tem escondido (ele
+    //     guarda por vezes cópias escondidas de painéis) não recebe botões:
+    //     entre a cópia escondida e o detalhe a sério, é o visível que os
+    //     recebe (dkInlineFindDetail prefere contentores visíveis).
+    // As duas variantes do detalhe ficam cobertas: a de nível 0 (botão
+    // verde «Melhorar» do jogo, assinatura «…para o nível 1», custos
+    // abreviados tipo «75K») e a de nível ≥1 («Iniciar com MN»).
+    //
     // Chevrons — a regra honesta da 1.0.57, adaptada a esta vista: no popup,
     // mudar de nível volta a pedir a rendição ao jogo (dkGameFetchLevel);
     // aqui NÃO há rendição para pedir — o componente do Orion rende o
@@ -19984,6 +20018,15 @@ class TechManager extends Manager
             return;
         }
 
+        // o «detalhe» encontrado não está no ecrã (uma cópia escondida que
+        // o jogo guarda na página, ou o separador inactivo): não inserir
+        // nada aí — o varrimento volta a tentar quando o jogo o mostrar
+        if(!this.dkInlineIsVisible(found.el))
+        {
+            if(this.dkInlEl) this.dkInlineCleanup();
+            return;
+        }
+
         if(this.dkInlEl !== found.el || this.dkInlId !== found.id)
         {
             if(this.dkInlEl) this.dkInlineCleanup();
@@ -19991,9 +20034,20 @@ class TechManager extends Manager
             return;
         }
 
-        // o mesmo detalhe outra vez (o varrimento corre de 3 em 3 s): não
-        // duplicar os botões — só apanhar para a cache da sessão uma
-        // eventual nova rendição do jogo neste detalhe
+        // o mesmo detalhe outra vez (o varrimento corre de 3 em 3 s): a
+        // linha de botões e a linha de informação têm de existir E estar
+        // visíveis dentro dele — se o jogo redesenhou o detalhe, ou se a
+        // linha ficou numa caixa que não se vê, volta a inserir-se
+        // (exactamente um conjunto visível; nunca duplicar)
+        const row = this.dkInlEl.querySelector('.dk_inlineActions');
+        const info = this.dkInlEl.querySelector('.dk_inlineInfo');
+        if(!row || !info || !this.dkInlineRowOk(row))
+        {
+            if(!this.dkInlineInsert(found)) { this.dkInlineCleanup(); return; }
+        }
+
+        // só apanhar para a cache da sessão uma eventual nova rendição do
+        // jogo neste detalhe
         if(found.rendered !== this.dkInlRendered)
         {
             const wasRendered = this.dkInlRendered;
@@ -20010,7 +20064,11 @@ class TechManager extends Manager
     // { el, id, name, rendered, costs } ou null. A identificação é pela
     // assinatura que o jogo rende — a linha «Necessário para melhorar para
     // o nível N» — e pelo nome de um edifício conhecido do Orion; sem os
-    // dois, não há detalhe (ou não é um edifício que o 404 conheça).
+    // dois, não há detalhe (ou não é um edifício que o 404 conheça). Pode
+    // haver mais do que uma assinatura na página (o jogo guarda por vezes
+    // uma cópia escondida do detalhe): entre os candidatos, o que conta é
+    // o contentor VISÍVEL — a cópia escondida não pode roubar os botões ao
+    // detalhe que está no ecrã.
     dkInlineFindDetail()
     {
         try
@@ -20024,44 +20082,59 @@ class TechManager extends Manager
 
             const names = [...(CmdOrion.CC_BUILDINGS || []), { id:4000, name:'Sensor de Anomalia Interestelar' }];
 
-            // o elemento que segura a linha da assinatura (curto — não um
-            // contentor que a contenha só de passagem)
-            let sigEl = null, target = 0;
+            // os elementos que seguram a linha da assinatura (curtos — não
+            // contentores que a contenham só de passagem)
+            const sigs = [];
             for(const el of [...root.querySelectorAll('*')])
             {
                 const t = el.textContent || '';
                 if(t.length > 300) continue;
                 const m = t.match(/Necessário para melhorar para o nível\s*(\d+)/i);
-                if(m) { sigEl = el; target = parseInt(m[1]) || 0; break; }
+                if(m) sigs.push({ el, target:parseInt(m[1]) || 0 });
             }
-            if(!sigEl || !(target > 0)) return null;
 
-            // subir até à caixa do detalhe: tem de conter a assinatura, o
-            // nome do edifício e (regra geral) a imagem — e NUNCA a grelha
-            // de baixo («Edifícios do Centro de Controlo»), uma segunda
-            // assinatura, nem a página inteira
-            let container = null, node = sigEl;
-            for(let depth = 0; node && depth < 14; depth++)
+            let firstFound = null;
+            for(const sig of sigs)
             {
-                const t = node.textContent || '';
-                if(/Edifícios do Centro de Controlo/.test(t)) break;
-                if((t.match(/Necessário para melhorar/g) || []).length > 1) break;
-                if(t.length > 4000) break;
-                if(names.some(n => t.includes(n.name)))
-                {
-                    container = node;
-                    if(node.querySelector('img')) break;
-                }
-                node = node.parentElement;
+                if(!(sig.target > 0)) continue;
+                const container = this.dkInlineContainer(sig.el, names);
+                if(!container) continue;
+                const building = names.find(n => (container.textContent || '').includes(n.name));
+                if(!building) continue;
+                const found = { el:container, id:building.id, name:building.name, rendered:sig.target, costs:this.dkInlineCosts(container) };
+                if(!firstFound) firstFound = found;
+                if(this.dkInlineIsVisible(container)) return found;
             }
-            if(!container) return null;
-
-            const building = names.find(n => (container.textContent || '').includes(n.name));
-            if(!building) return null;
-
-            return { el:container, id:building.id, name:building.name, rendered:target, costs:this.dkInlineCosts(container) };
+            return firstFound;
         }
         catch(error) { return null; }
+    }
+
+    // sobe da linha da assinatura até à caixa do detalhe: tem de conter a
+    // assinatura e o nome do edifício — e a subida só pára numa caixa que
+    // tenha a imagem PRINCIPAL do edifício (parar na coluna de informação,
+    // que só tem os ícones dos custos, foi o que escondeu os botões na
+    // 1.0.59). Guardas: NUNCA a grelha de baixo («Edifícios do Centro de
+    // Controlo»), nunca uma segunda assinatura, nunca a página inteira.
+    // Sem imagem principal em nenhum antepassado, fica a caixa mais alta
+    // com o nome (o detalhe pode não ter <img> — a imagem pode ser fundo).
+    dkInlineContainer(sigEl, names)
+    {
+        let container = null, node = sigEl;
+        for(let depth = 0; node && depth < 14; depth++)
+        {
+            const t = node.textContent || '';
+            if(/Edifícios do Centro de Controlo/.test(t)) break;
+            if((t.match(/Necessário para melhorar/g) || []).length > 1) break;
+            if(t.length > 4000) break;
+            if(names.some(n => t.includes(n.name)))
+            {
+                container = node;
+                if(this.dkInlineMainImage(node)) break;
+            }
+            node = node.parentElement;
+        }
+        return container;
     }
 
     // custos do próximo nível TAL COMO o jogo os mostra no detalhe inline:
@@ -20162,18 +20235,93 @@ class TechManager extends Manager
         return Math.round(v * mult);
     }
 
-    // cria o conjunto de botões no detalhe inline (uma vez por detalhe/
-    // edifício — as repetições do varrimento passam pela ressincronização)
+    // um elemento só conta como «no ecrã» se estiver ligado ao documento,
+    // sem nenhum antepassado escondido (display:none ou visibility:hidden —
+    // o jogo guarda por vezes cópias escondidas de painéis) e com algum
+    // tamanho rendido. É a verificação que faltava à 1.0.59.
+    dkInlineIsVisible(el)
+    {
+        try
+        {
+            if(!el || el.isConnected === false) return false;
+
+            let node = el;
+            while(node)
+            {
+                const cs = (typeof getComputedStyle === 'function') ? getComputedStyle(node) : null;
+                if(cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse')) return false;
+                node = node.parentElement;
+            }
+
+            const r = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+            if(r) return r.width > 0 || r.height > 0;
+            return (el.offsetWidth > 0 || el.offsetHeight > 0);
+        }
+        catch(error) { return false; }
+    }
+
+    // a linha de botões só conta como POSTA se estiver dentro do detalhe
+    // servido, visível, e com largura para os quatro botões lado a lado —
+    // uma linha esmagada numa caixinha de ícone não se vê, mesmo estando
+    // «no DOM» (foi exactamente o sintoma ao vivo da 1.0.59: os elementos
+    // existiam na página e não apareciam em lado nenhum)
+    dkInlineRowOk(row)
+    {
+        try
+        {
+            if(!row || !this.dkInlEl || !this.dkInlEl.contains(row)) return false;
+            if(!this.dkInlineIsVisible(row)) return false;
+            const r = row.getBoundingClientRect ? row.getBoundingClientRect() : null;
+            if(r) return r.width >= 100 && r.height >= 8;
+            return row.offsetWidth >= 100 && row.offsetHeight >= 8;
+        }
+        catch(error) { return false; }
+    }
+
+    // a imagem principal do detalhe: a MAIOR <img> da caixa (a imagem do
+    // edifício). Os ícones dos custos também são <img> — pequenos — e a
+    // primeira <img> do DOM pode ser um deles: ancorar a linha num ícone
+    // esconde-a (largura de ícone, caixas com overflow cortado). Ícones e
+    // imagens sem tamanho legível não servem de âncora.
+    dkInlineMainImage(detail)
+    {
+        let best = null, bestSize = 0;
+        try
+        {
+            detail.querySelectorAll('img').forEach(img =>
+            {
+                const size = Math.max(img.offsetWidth || 0, img.naturalWidth || 0);
+                if(size > bestSize) { best = img; bestSize = size; }
+            });
+        }
+        catch(error) {}
+        return bestSize >= 60 ? best : null;
+    }
+
+    // prepara o estado para um detalhe/edifício novo e insere o conjunto;
+    // se nem assim ficar um conjunto visível, limpa tudo — não fica estado
+    // a fingir que há botões onde não há
     dkInlineBuild(found)
     {
-        const detail = found.el;
-
-        this.dkInlEl = detail;
+        this.dkInlEl = found.el;
         this.dkInlId = found.id;
         this.dkInlRendered = found.rendered;
         this.dkInlChosen = found.rendered;
         this.dkInlCache = {};
         if(found.costs) this.dkInlCache[found.rendered] = { costs:found.costs };
+
+        if(!this.dkInlineInsert(found)) this.dkInlineCleanup();
+    }
+
+    // põe o conjunto de botões no detalhe e CONFIRMA que ficou visível:
+    // primeiro sobre a imagem principal (como no detalhe em janela); se a
+    // linha não passar na verificação de visibilidade aí, a tentativa é
+    // removida e a linha entra como bloco em fluxo normal no topo da caixa
+    // do detalhe — visível por construção. Devolve true só com um conjunto
+    // visível posto; numa falha total não deixa restos invisíveis atrás.
+    dkInlineInsert(found)
+    {
+        const detail = found.el;
 
         detail.classList.add('dk_inlineDetail');
 
@@ -20183,23 +20331,68 @@ class TechManager extends Manager
             // a mesma grelha de 4 colunas do detalhe em janela (lá a regra é
             // #technologydetails .ogl_actions — aqui o detalhe é inline e
             // precisa da regra própria); sobre a imagem, a linha ancora no
-            // topo da caixa da imagem, como no popup
+            // topo da caixa da imagem, como no popup; em fluxo (plano B), a
+            // linha ocupa a largura da caixa do detalhe
             GM_addStyle(`.dk_inlineDetail .ogl_actions.dk_inlineActions{display:grid;grid-template-columns:repeat(4,1fr);grid-gap:5px;padding:5px;line-height:28px}
 .dk_inlineAnchor{position:relative !important}
-.dk_inlineAnchor>.ogl_actions.dk_inlineActions{position:absolute;top:0;left:0;right:0;z-index:6}`);
+.dk_inlineAnchor>.ogl_actions.dk_inlineActions{position:absolute;top:0;left:0;right:0;z-index:6}
+.dk_inlineDetail>.ogl_actions.dk_inlineActions.dk_inlineFlow{width:100%;box-sizing:border-box}`);
         }
 
-        // âncora: a caixa da imagem do detalhe (a linha fica por cima da
-        // imagem, como no detalhe em janela); sem imagem legível, a linha
-        // vai para o topo da caixa do detalhe
-        const img = detail.querySelector('img');
-        const anchor = (img && img.parentElement) ? img.parentElement : detail;
-        if(anchor !== detail) anchor.classList.add('dk_inlineAnchor');
+        // restos de uma tentativa anterior dentro deste detalhe: fora —
+        // nunca ficam dois conjuntos, nem um invisível esquecido
+        this.dkInlineClearNodes(detail);
 
-        const actions = anchor === detail
-            ? Util.addDom('div', { prepend:detail, class:'ogl_actions dk_inlineActions' })
-            : Util.addDom('div', { parent:anchor, class:'ogl_actions dk_inlineActions' });
+        const img = this.dkInlineMainImage(detail);
+        let actions = null;
 
+        if(img && img.parentElement && img.parentElement !== detail)
+        {
+            const anchor = img.parentElement;
+            anchor.classList.add('dk_inlineAnchor');
+            actions = Util.addDom('div', { parent:anchor, class:'ogl_actions dk_inlineActions' });
+            this.dkInlineFillActions(actions);
+
+            if(!this.dkInlineRowOk(actions))
+            {
+                // a âncora não rende a linha à vista (caixa escondida,
+                // cortada ou estreita demais): tira-a e usa o plano B
+                actions.remove();
+                anchor.classList.remove('dk_inlineAnchor');
+                actions = null;
+            }
+        }
+
+        if(!actions)
+        {
+            // plano B: um bloco em fluxo normal no topo da caixa do
+            // detalhe, com os mesmos botões — visível por construção
+            actions = Util.addDom('div', { prepend:detail, class:'ogl_actions dk_inlineActions dk_inlineFlow' });
+            this.dkInlineFillActions(actions);
+
+            if(!this.dkInlineRowOk(actions))
+            {
+                actions.remove();
+                return false;
+            }
+        }
+
+        // a etiqueta do nível escolhido e a nota vivem numa linha própria
+        // por baixo dos botões (dk_gameInfo, como no popup desde a 1.0.58 —
+        // dentro da grelha de 4 colunas a etiqueta empurraria o ≡)
+        this.dkInlInfo = Util.addDom('div', { parent:detail, class:'dk_gameInfo dk_inlineInfo', style:'margin:6px 10px; font-size:11px; opacity:.85;' });
+        this.dkInlLevelLabel = Util.addDom('span', { parent:this.dkInlInfo, class:'dk_gameLevel dk_inlineLevel' });
+        this.dkInlNote = Util.addDom('div', { parent:this.dkInlInfo, class:'dk_gameNote dk_inlineNote', style:'display:none;' });
+
+        this.dkInlineSyncUi();
+        return true;
+    }
+
+    // os quatro botões ‹ ✕ › ≡ dentro da linha (a mesma ordem e as mesmas
+    // classes do caminho normal — o gradiente laranja dessas classes é
+    // global). Os handlers lêem o estado inline quando são clicados.
+    dkInlineFillActions(actions)
+    {
         Util.addDom('div', { parent:actions, class:'material-icons ogl_button dk_inlPrev', child:'chevron_left', onclick:() =>
         {
             if(this.dkInlChosen > 1)
@@ -20253,14 +20446,19 @@ class TechManager extends Manager
         }});
 
         this.dkInlTodoBtn = btn;
-        // a etiqueta do nível escolhido e a nota vivem numa linha própria
-        // por baixo dos botões (dk_gameInfo, como no popup desde a 1.0.58 —
-        // dentro da grelha de 4 colunas a etiqueta empurraria o ≡)
-        this.dkInlInfo = Util.addDom('div', { parent:detail, class:'dk_gameInfo dk_inlineInfo', style:'margin:6px 10px; font-size:11px; opacity:.85;' });
-        this.dkInlLevelLabel = Util.addDom('span', { parent:this.dkInlInfo, class:'dk_gameLevel dk_inlineLevel' });
-        this.dkInlNote = Util.addDom('div', { parent:this.dkInlInfo, class:'dk_gameNote dk_inlineNote', style:'display:none;' });
+    }
 
-        this.dkInlineSyncUi();
+    // tira todos os nós do 404 de dentro de uma caixa (linhas de botões,
+    // linhas de informação e a classe de âncora) — usado antes de reinserir
+    // e na limpeza, para nunca restar uma cópia invisível esquecida
+    dkInlineClearNodes(detail)
+    {
+        try
+        {
+            detail.querySelectorAll('.dk_inlineActions, .dk_inlineInfo').forEach(n => n.remove());
+            detail.querySelectorAll('.dk_inlineAnchor').forEach(n => n.classList.remove('dk_inlineAnchor'));
+        }
+        catch(error) {}
     }
 
     // ressincroniza a parte visual: a etiqueta do nível escolhido, a nota
@@ -20304,9 +20502,7 @@ class TechManager extends Manager
         {
             if(this.dkInlEl)
             {
-                this.dkInlEl.querySelector('.dk_inlineActions')?.remove();
-                this.dkInlEl.querySelector('.dk_inlineInfo')?.remove();
-                this.dkInlEl.querySelector('.dk_inlineAnchor')?.classList.remove('dk_inlineAnchor');
+                this.dkInlineClearNodes(this.dkInlEl);
                 this.dkInlEl.classList.remove('dk_inlineDetail');
             }
         }
@@ -30146,9 +30342,13 @@ const CmdVersion =
 {
     LOG:
     [
-        { v:'2.0.10', date:'10/12/2026', changes:
+        { v:'2.0.11', date:'10/12/2026', changes:
         [
-            '🏛 Os quatro botões de planeamento (‹ ✕ › ≡) chegam também ao detalhe do Centro de Controlo dentro da própria página do Orion — antes só existiam nos detalhes em janela (popup). É a mesma linha por cima da imagem, com o mesmo aspeto, e o ≡ adiciona o nível que o jogo mostra nesse detalhe, com os custos do próprio jogo. Nesta vista, as setas só andam entre níveis que o jogo já mostrou nesse detalhe: quando um nível ainda não foi rendido, o 404 diz isso em vez de inventar custos.',
+            '👀 Correção: no detalhe do Centro de Controlo dentro da página do Orion, os botões de planeamento já existiam mas estavam invisíveis — ficavam colocados por cima de um ícone de custo em vez de sobre a imagem do edifício. Agora a linha ancora na imagem do edifício e o 404 confirma que ela ficou mesmo visível; se o sítio por cima da imagem não a mostrar, a linha passa para uma fila visível no topo do detalhe. Também funciona num edifício ainda a nível 0.',
+        ] },
+        { v:'1.0.60', date:'10/12/2026', changes:
+        [
+            '👀 Correção (verificada ao vivo com o Ricardo): no detalhe do Centro de Controlo dentro da página do Orion, os botões de planeamento ‹ ✕ › ≡ eram criados mas não apareciam — ficavam escondidos numa caixinha do detalhe que não se vê. Agora o 404 confirma que a linha ficou mesmo visível onde a põe: se o sítio por cima da imagem não a mostrar, a linha passa para um bloco no topo do detalhe, à vista, com o mesmo aspeto. Também cobre o detalhe com o edifício ainda por construir (o de nível 0, com o botão verde «Melhorar»: planeia o nível 1 com os custos do jogo). E se o jogo redesenhar o detalhe, o varrimento volta a pôr os botões — sempre um só conjunto, e visível.',
         ] },
         { v:'1.0.59', date:'10/12/2026', changes:
         [
