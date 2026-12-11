@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.15
+// @version         2.0.16
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND: PNA, cartões compactos, setas exteriores e atalhos de frota corrigidos · 1.0.44 (simplificação do painel de espionagem + lembrete «por reciclar» do simulador; 1.0.43 intacta)
@@ -10046,6 +10046,14 @@ class GalaxyManager extends Manager
             #galaxyContent .dk_pnaMark{display:inline-block;margin-left:6px;padding:1px 5px;border:1px solid rgba(167,139,250,.55);border-radius:5px;background:rgba(76,29,149,.35);color:#ddd6fe;font-size:9px;font-weight:800;vertical-align:middle;white-space:nowrap}
             #galaxyContent .dk_pnaButton{display:inline-block;margin-left:5px;cursor:pointer;opacity:.55;font-size:12px;vertical-align:middle}
             #galaxyContent .dk_pnaButton:hover{opacity:1;filter:drop-shadow(0 0 4px #a78bfa)}
+            #galaxyContent .dk_lootTiers{display:inline-block;margin-left:6px;padding:1px 6px;border:1px solid rgba(251,146,60,.55);border-radius:5px;background:rgba(124,45,18,.35);color:#fdba74;font-size:9.5px;font-weight:800;cursor:pointer;vertical-align:middle;white-space:nowrap}
+            #galaxyContent .dk_lootTiers:hover{filter:drop-shadow(0 0 4px #fb923c)}
+            #galaxyContent .dk_lootTierPanel{background:#0f172a;border:1px solid rgba(56,189,248,.45);border-radius:8px;padding:6px 10px;margin:2px 4px 6px;font-size:11px;color:#e2e8f0;box-shadow:0 8px 24px rgba(0,0,0,.45)}
+            #galaxyContent .dk_lootTierPanel .dk_ltHead{color:#7dd3fc;font-weight:700;margin-bottom:4px}
+            #galaxyContent .dk_lootTierPanel .dk_ltRow{display:flex;align-items:center;gap:12px;padding:1px 0;flex-wrap:wrap}
+            #galaxyContent .dk_lootTierPanel .dk_ltWave{color:#94a3b8;min-width:74px;white-space:nowrap}
+            #galaxyContent .dk_lootTierPanel .dk_ltAmt{color:#fdba74;font-weight:800;min-width:76px;white-space:nowrap}
+            #galaxyContent .dk_lootTierPanel .dk_ltShip{white-space:nowrap}
         `);
 
         this.galaxy = galaxy;
@@ -10430,11 +10438,62 @@ class GalaxyManager extends Manager
             this.ogl._ui.addTagButton(row.querySelector('.cellPlanetName'), coords);
         }
 
+        // 404 1.0.65 · selo 💰 + tabela de saque por vagas (só spyIntel guardado;
+        // em PNA o addLootTiers não põe tabela — fica o selo 🤝 posto acima)
+        if(!isOwn) this.addLootTiers(player, row, coords, allyTag, allyId);
+
         if(player.uid == this.ogl.db.currentSide || this.highlight == coords)
         {
             row.querySelector('.cellPlayerName').classList.add('ogl_active');
             if(this.highlight == coords) this.highlight = false;
         }
+    }
+
+    // 404 1.0.65 · selo 💰 e painel do saque por vagas na linha da galáxia.
+    // Os dados vêm do CmdLootTiers (só spyIntel já guardado — nenhum pedido
+    // novo). Em PNA não há tabela: fica só o selo 🤝. As linhas do painel
+    // não são clicáveis nem enviam nada — é leitura.
+    addLootTiers(player, row, coords, allyTag, allyId)
+    {
+        row.querySelector('.dk_lootTiers')?.remove();
+        row.parentElement?.querySelectorAll(`.dk_lootTierPanel[data-coords="${coords}"]`).forEach(p => p.remove());
+        if(CmdPNA.check(this.ogl, player.name, allyTag, allyId)) return; // PNA: sem tabela de saque
+        const data = CmdLootTiers.build(this.ogl, coords);
+        if(!data) return;
+        const host = row.querySelector('.cellPlanetName');
+        if(!host) return;
+        const chip = Util.addDom('span', { class:'dk_lootTiers tooltip', parent:host, title:`Saque por vagas — relatório há ${data.ageText}${data.stale ? ' (antigo)' : ''} · toca para ver as 6 vagas`, child:`💰 ${Util.formatToUnits(data.rows[0].wave, false, false, true)} ▾` });
+        chip.addEventListener('click', ev =>
+        {
+            ev.preventDefault(); ev.stopPropagation();
+            // se entretanto o alvo entrou em PNA, a tabela sai e fica só o selo
+            if(CmdPNA.check(this.ogl, player.name, allyTag, allyId)) { chip.remove(); row.parentElement?.querySelectorAll(`.dk_lootTierPanel[data-coords="${coords}"]`).forEach(p => p.remove()); try { this.applyPnaToGalaxy(); } catch(e) {} return; }
+            this.toggleLootTiers(row, coords, data);
+        });
+    }
+
+    toggleLootTiers(row, coords, data)
+    {
+        const parent = row.parentElement;
+        if(!parent) return;
+        let panel = parent.querySelector(`.dk_lootTierPanel[data-coords="${coords}"]`);
+        if(panel) { panel.style.display = panel.style.display == 'none' ? '' : 'none'; return; }
+        panel = Util.addDom('div', { class:'dk_lootTierPanel', 'data-coords':coords });
+        parent.insertBefore(panel, row.nextSibling);
+        Util.addDom('div', { class:'dk_ltHead', parent:panel, child:`💰 Saque por vagas — relatório há ${data.ageText}${data.type == 3 ? ' · ☾ lua' : ''}${data.stale ? ' · <i>antigo</i>' : ''} · só leitura (nada se envia daqui)` });
+        data.rows.forEach((r, i) =>
+        {
+            const line = Util.addDom('div', { class:'dk_ltRow', parent:panel });
+            const share = r.share * 100;
+            const shareTxt = (share >= 10 ? Math.round(share) : Math.round(share * 10) / 10).toString().replace('.', ',');
+            Util.addDom('span', { class:'dk_ltWave', parent:line, child:`Vaga ${i + 1} · ${shareTxt}%` });
+            Util.addDom('span', { class:'dk_ltAmt', parent:line, child:Util.formatToUnits(r.wave, false, false, true) });
+            data.ships.forEach(id =>
+            {
+                const cell = Util.addDom('span', { class:`ogl_icon ogl_${id} dk_ltShip`, parent:line, child:r.counts[id] === null ? '—' : Util.formatNumber(r.counts[id]) });
+                if(r.counts[id] === null) cell.title = 'Capacidade desconhecida — abre o Envio de Frota uma vez para o jogo a mostrar';
+            });
+        });
     }
 
     // 404 1.0.55 · barra de marcação PNA na galáxia, igual à dos Alvos:
@@ -30757,13 +30816,98 @@ const CmdSettingsSync =
 // uma vista), o selo pulsa laranja ~15 s por carregamento e fica laranja até abrires o
 // «O que mudou»; abrir o painel marca a versão como vista e apaga o destaque.
 // Instalação limpa (sem versão vista) não destaca nada — só regista a versão.
+// =====================================================================================
+// 404 COMMAND 1.0.65 · 💰 SAQUE POR VAGAS (a tabela do OGLight, com dados do 404)
+//  Semântica do OGLight (toggleMoreWaves da espionagem), verificada na fonte
+//  5.5.0: 6 vagas, vaga N = floor(recursos × p × (1−p)^(N−1)), com p = % de
+//  saque do relatório; colunas = ogl.fretShips (202, 203, 209, 210, 219 — a
+//  sonda 210 sai quando o servidor não tem carga de sonda); contagens =
+//  ceil(vaga × bonusCargo / capacidade), com bonusCargo = 1 + 4,2% × horas
+//  desde o relatório (+4,2% se a velocidade de guerra for 1) — a margem de
+//  crescimento entra nas contagens, não nos valores mostrados.
+//  Diferenças honestas do 404: (1) a fonte é o spyIntel já guardado (a vista
+//  da Galáxia não lê relatórios nem faz pedidos); (2) a capacidade é a REAL
+//  do planeta actual — primeiro a capturada do jogo (db.shipsCapacity, lida
+//  no Envio de Frota), senão a conta do CmdSim.shipMaps (base × Hiperespaço
+//  × bónus LF de carga); capacidade desconhecida devolve null e a célula
+//  mostra «—». No OGLight, sem captura, shipsCapacity fica vazio, a divisão
+//  dá NaN e o «|| 0» pinta 0 em todas as colunas — foi o print do utilizador
+//  (11.12.2026 03:19): saque certo, contagens todas a 0.
+// =====================================================================================
+const CmdLootTiers =
+{
+    // vagas do OGLight: floor(res × p × (1−p)^(i−1)), i = 1..6
+    waves(res, pct)
+    {
+        const out = [];
+        const p = Math.min(1, Math.max(0, pct || 0));
+        for(let i = 1; i <= 6; i++) out.push(Math.floor((res || 0) * Math.pow(1 - p, i - 1) * p));
+        return out;
+    },
+
+    // idade legível, como na tabela de espionagem (min / h / d)
+    ageText(ms)
+    {
+        const d = Math.max(0, ms || 0);
+        if(d > 86400000) return Math.floor(d / 86400000) + 'd';
+        if(d > 3600000) return Math.floor(d / 3600000) + 'h';
+        return Math.floor(d / 60000) + 'min';
+    },
+
+    // capacidade real de carga de uma nave, como o jogo a mostra no Envio de
+    // Frota do planeta actual; null = desconhecida (a célula mostra «—»)
+    capacity(ogl, id)
+    {
+        const cap = parseInt(ogl?.db?.shipsCapacity?.[id]) || 0;
+        if(cap > 0) return cap;
+        const base = { 202:5000, 203:25000, 209:20000, 210:0, 219:10000 }[id] || 0;
+        if(base <= 0) return null;
+        let hyper = 0, lf = 0;
+        try { hyper = CmdSim.myTechs(ogl)[114] || 0; } catch(e) {}
+        try { lf = ogl?.db?.lfBonuses?.[id]?.cargo || 0; } catch(e) {}
+        const c = Math.round(base * (1 + 0.05 * hyper) * (1 + lf / 100));
+        return c > 0 ? c : null;
+    },
+
+    // dados da tabela para umas coordenadas, só do spyIntel guardado (o
+    // planeta manda; a lua só entra se for o único relatório com recursos).
+    // null = sem relatório útil (sem intel, sem recursos, sem hora) — sem tabela.
+    build(ogl, coords)
+    {
+        const db = ogl?.db?.spyIntel || {};
+        let intel = db[`${coords}:1`], type = 1;
+        if((!intel || !(intel.res > 0)) && db[`${coords}:3`]?.res > 0) { intel = db[`${coords}:3`]; type = 3; }
+        if(!intel || !(intel.res > 0) || !(intel.time > 0)) return null;
+
+        let pct = (intel.lootPct || 0) / 100;
+        if(!(pct > 0)) pct = intel.loot > 0 ? intel.loot / intel.res : 0.5; // a convenção do withSpyIntel
+        const waves = this.waves(intel.res, pct);
+        if(!(waves[0] > 0)) return null;
+
+        const ageMs = Math.max(0, serverTime.getTime() - intel.time);
+        const bonusCargo = 1 + (Math.ceil(ageMs / 3600000) * .042) + (ogl?.server?.warFleetSpeed == 1 ? .042 : 0);
+        const ships = (ogl?.fretShips || [202, 203, 209, 219]).slice();
+        const rows = waves.map((wave, i) =>
+        {
+            const counts = {};
+            ships.forEach(id => { const cap = this.capacity(ogl, id); counts[id] = cap ? Math.ceil(wave * bonusCargo / cap) : null; });
+            return { wave:wave, share:pct * Math.pow(1 - pct, i), counts:counts };
+        });
+        return { type:type, time:intel.time, ageMs:ageMs, ageText:this.ageText(ageMs), stale:ageMs > 12 * 3600000, res:intel.res, pct:pct, bonusCargo:bonusCargo, ships:ships, rows:rows };
+    }
+};
+
 const CmdVersion =
 {
     LOG:
     [
-        { v:'2.0.15', date:'11/12/2026', changes:
+        { v:'2.0.16', date:'11/12/2026', changes:
         [
-            '♻ CORRECÇÃO — o número de recicladores estava a sair a MENOS (caso real: o simulador dizia 11 534 e a batalha precisou de 14 735). Dois erros encontrados com o relatório de combate do próprio jogo: (1) o campo de destroços também tem DEUTÉRIO e os recicladores carregam os três recursos — a estimativa só contava metal+cristal. (2) As Ceifeiras NÃO recolhem 25% do campo durante a batalha: nessa batalha recolheram 1,6% — depende do desenrolar do combate e não pode ser prometido antes. Agora a estimativa cobre o campo inteiro, sem descontar recolha nenhuma, e quando o relatório de combate é lido o lembrete corrige-se sozinho para o número exacto que o próprio jogo imprime.',
+            '🌌💰 NOVO — a vista da Galáxia mostra agora a tabela de saque por vagas nos planetas de que tens relatório de espionagem guardado: é a mesma tabela que o OGLight mostra, agora no 404. Na linha da galáxia aparece um selo 💰; ao tocar, abres as 6 vagas de saque, com quantas naves de cada tipo de carga precisas para carregar cada uma, contadas com a capacidade real das tuas naves. Planetas em PNA mostram só o selo 🤝, sem tabela. Se a capacidade de uma nave for desconhecida, a célula mostra «—» em vez de um número errado.',
+        ] },
+        { v:'1.0.65', date:'11/12/2026', changes:
+        [
+            '🌌💰 NOVO — saque por vagas na Galáxia: nas linhas da galáxia de planetas com relatório de espionagem guardado, aparece um selo 💰 com o saque da primeira vaga; ao tocar, abre a tabela das 6 vagas — quanto cada vaga leva (a % de saque aplicada ao que resta) e quantos cargueiros pequenos e grandes, recicladores e exploradoras são precisos para a carregar, contados com a capacidade real das tuas naves (a que o jogo mostra no Envio de Frota). É a tabela que o OGLight tem no detalhe da espionagem — lá as contagens saíam todas a 0 quando as capacidades das naves nunca tinham sido lidas; aqui, capacidade desconhecida mostra «—» em vez de um 0 falso. Sem relatório guardado, não aparece nada; alvos em PNA mostram só o selo 🤝, sem tabela. A tabela é só de leitura: as linhas não enviam nada — o envio continua a abrir-se pelo clique no saque na tabela de espionagem, como até aqui.',
         ] },
         { v:'1.0.64', date:'11/12/2026', changes:
         [
