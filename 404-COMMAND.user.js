@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.13
+// @version         2.0.14
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND: PNA, cartões compactos, setas exteriores e atalhos de frota corrigidos · 1.0.44 (simplificação do painel de espionagem + lembrete «por reciclar» do simulador; 1.0.43 intacta)
@@ -17410,6 +17410,27 @@ class MovementManager extends Manager
         catch(error) { console.warn('OGL survivor hostile', error); }
         this.checkAttackAlert(hostileFleets);
         try { this.schedulePhoneExpeditions(expeditionReturns); } catch(error) { console.warn('OGL phone error', error); }
+        // 404 1.0.63 · vigia de reciclagem: ataques PRÓPRIOS a sair (missões 1/2,
+        // origem minha, só ida), lidos desta mesma lista de eventos — só leitura,
+        // o envio nunca é tocado. O CmdSim decide: toast do trabalho guardado ou
+        // linha pendente no painel de atenção (CmdSim.recWatchAttacks).
+        try
+        {
+            const ownAttacks = Object.values(movements).flat().filter(m => m && !m.isBack && m.from && !m.from.anotherPlayer && (String(m.mission) == '1' || String(m.mission) == '2'))
+                .map(m => ({ coords:m.to.coords, type:m.to.isMoon ? 3 : 1, arrival:this.ogl._time.getObj(m.arrivalTime, 'client').server }));
+            if(ownAttacks.length) CmdSim.recWatchAttacks(this.ogl, ownAttacks);
+        }
+        catch(error) { console.warn('OGL rec watch', error); }
+        // 404 1.0.63 · cobertura da reciclagem: as missões Reciclar (8) próprias
+        // a sair, da mesma lista — para a linha «por reciclar» mostrar «✓ a
+        // caminho» e o aviso do «envia às» não disparar à toa.
+        try
+        {
+            const ownRecycling = Object.values(movements).flat().filter(m => m && !m.isBack && m.from && !m.from.anotherPlayer && String(m.mission) == '8')
+                .map(m => ({ coords:m.to.coords, arrival:this.ogl._time.getObj(m.arrivalTime, 'client').server }));
+            CmdSim.recWatchRecycling(this.ogl, ownRecycling);
+        }
+        catch(error) { console.warn('OGL rec cover', error); }
 
         Util.runAsync(() =>
         {
@@ -23969,7 +23990,12 @@ const CmdSim =
         if(!ids.length) return 0;
         const vmin = Math.min(...ids.map(id => ctx.shipSpeed[id] || this.U[id][6] || 1));
         const uni = ctx.fleetSpeed || 1;
-        return Math.round((3500 / (ctx.speedPct / 10) * Math.sqrt(ctx.distance * 10 / vmin) + 10) / uni); // segundos (só ida)
+        // 404 1.0.63 · CORRIGIDO: a fórmula do jogo é 35000/(velocidade em
+        // décimas) — a 100% o coeficiente é 3500, não 350. Faltava um zero e as
+        // viagens saíam ~10× mais curtas (Lua a1-h → [1:125:10]: 447 s em vez
+        // de 4428 s ≈ 1h14, a chegada real do jogo). distance() e fuel() foram
+        // auditados contra as fórmulas standard e já estavam correctos.
+        return Math.round((35000 / (ctx.speedPct / 10) * Math.sqrt(ctx.distance * 10 / vmin) + 10) / uni); // segundos (só ida)
     },
 
     // ---------------------------------------------------------------- frota ótima
@@ -24183,14 +24209,201 @@ const CmdSim =
         catch(e) { return []; }
     },
     recSave(ogl, jobs) { try { GM_setValue(this.recKey(ogl), JSON.stringify(jobs || [])); } catch(e) {} },
+    // 404 1.0.63 · corte aos 5 trabalhos: os PENDENTES (sem número, nascidos da
+    // rede de segurança) são os primeiros a cair — um trabalho a sério nunca é
+    // empurrado para fora por um pendente, nem um pendente por outro pendente
+    // mais novo empurra um a sério.
+    recTrim(jobs)
+    {
+        const real = (jobs || []).filter(j => !j.pending), pend = (jobs || []).filter(j => j.pending);
+        return [...real, ...pend].slice(0, 5);
+    },
     recAdd(ogl, job)
     {
         const jobs = this.recJobs(ogl).filter(j => j.coords !== job.coords);
         jobs.unshift({ ...job, id:`${job.coords}:${Date.now()}`, at:Date.now() });
-        this.recSave(ogl, jobs.slice(0, 5));
+        this.recSave(ogl, this.recTrim(jobs));
+    },
+    // 404 1.0.63 · trabalho PENDENTE (rede de segurança do lançamento manual):
+    // só nasce se NÃO houver trabalho nenhum para as coordenadas, e NUNCA traz
+    // número de recicladores — esse vem do relatório de combate (recFromReport
+    // promove esta mesma linha). Expira às 72 h como os outros (recJobs).
+    recAddPending(ogl, job)
+    {
+        const jobs = this.recJobs(ogl);
+        if(jobs.some(j => j.coords === job.coords)) return null;
+        const full = { ...job, pending:true, id:`${job.coords}:${Date.now()}`, at:Date.now() };
+        jobs.unshift(full);
+        this.recSave(ogl, this.recTrim(jobs));
+        return full;
     },
     recClear(ogl, id) { this.recSave(ogl, this.recJobs(ogl).filter(j => j.id !== id)); },
     recClearCoords(ogl, coords) { this.recSave(ogl, this.recJobs(ogl).filter(j => j.coords !== coords)); },
+    // 404 1.0.63 · toast de lançamento: chaves «coords:chegada» já avisadas (GM,
+    // para sobreviver a mudanças de página; podadas às 72 h como os trabalhos).
+    recToastKey(ogl) { return `${ogl.DBName}_recycleToasted`; },
+    recToasted(ogl)
+    {
+        try { const r = GM_getValue(this.recToastKey(ogl)); const o = typeof r === 'string' ? JSON.parse(r) : r; const out = {}; const now = Date.now(); Object.entries(o || {}).forEach(([k, t]) => { if(now - (t || 0) < 72 * 3600000) out[k] = t; }); return out; }
+        catch(e) { return {}; }
+    },
+    recMarkToasted(ogl, key) { try { const o = this.recToasted(ogl); o[key] = Date.now(); GM_setValue(this.recToastKey(ogl), JSON.stringify(o)); } catch(e) {} },
+    // 404 1.0.63 · vigia de lançamentos — chamado pelo MovementManager.check com
+    // os ataques PRÓPRIOS a sair, lidos da lista de eventos do jogo (SÓ LEITURA:
+    // o 404 nunca toca no envio nem no clique de lançar). Para cada movimento:
+    //  · há trabalho guardado do simulador para as coordenadas → TOAST imediato
+    //    com o número e a hora de chegada do movimento (a verdade do jogo), UMA
+    //    vez por lançamento: a chave coords+chegada fica marcada em GM, por isso
+    //    re-renders e mudanças de página não repetem. Um trabalho FREsco (< 2 h)
+    //    casa sempre (o «Preencher» pode ter sido clicado bem antes do envio,
+    //    o que atrasa a chegada real); um trabalho velho só casa se a chegada
+    //    guardada estiver a ≤ 15 min da do movimento — senão é de OUTRO ataque
+    //    às mesmas coordenadas e não se avisa nem se cria pendente.
+    //  · não há trabalho nenhum para as coordenadas → nasce a linha PENDENTE
+    //    (recAddPending), sem número.
+    // Movimentos com a chegada já passada são ignorados: aí quem manda é o
+    // relatório de combate (recFromReport), quando for lido.
+    recWatchAttacks(ogl, list)
+    {
+        try
+        {
+            if(!ogl || !Array.isArray(list) || !list.length) return;
+            const now = Date.now();
+            const toasted = this.recToasted(ogl);
+            list.forEach(m =>
+            {
+                if(!m || !m.coords || !m.arrival || m.arrival < now - 60000) return;
+                const jobs = this.recJobs(ogl);
+                const job = jobs.find(j => j.coords === m.coords && !j.pending);
+                if(job)
+                {
+                    const key = `${m.coords}:${m.arrival}`;
+                    if(toasted[key]) return;
+                    const fresh = now - (job.at || 0) < 2 * 3600000;
+                    if(!fresh && job.attackAt != null && Math.abs(job.attackAt - m.arrival) > 15 * 60000) return;
+                    this.recMarkToasted(ogl, key); toasted[key] = now;
+                    // 404 1.0.63 (itens 5/6) · a chegada REAL do movimento substitui
+                    // a estimada no trabalho: a cadeia de tempos da linha do painel
+                    // (embate / envia às) passa a usar a hora do jogo. E o aviso
+                    // passa a POP-UP com o plano e o botão de preparar os
+                    // recicladores (recLaunchPopup) — pedido do Ricardo às 02:06.
+                    if(job.attackAt !== m.arrival) { const all = this.recJobs(ogl); const ix = all.findIndex(x => x.id === job.id); if(ix >= 0) { all[ix] = { ...all[ix], attackAt:m.arrival }; this.recSave(ogl, all); job.attackAt = m.arrival; } }
+                    const tm = this.recTiming(ogl, { ...job, attackAt:m.arrival });
+                    try { this.recLaunchPopup(ogl, job, m, tm); } catch(e) {}
+                    return;
+                }
+                if(!jobs.some(j => j.coords === m.coords))
+                    this.recAddPending(ogl, { coords:m.coords, type:m.type == 3 ? 3 : 1, recyclers:0, debris:0, fuel:0, fieldRaw:0, reaperRaw:0, fieldMSU:0, reaperMSU:0, netMSU:0, originID:null, flight:0, attackAt:m.arrival, src:'watch' });
+            });
+        }
+        catch(e) {}
+    },
+    // 404 1.0.63 · cadeia de tempos da reciclagem — a MESMA conta para o cartão
+    // do simulador, para a linha do painel e para o pop-up de lançamento:
+    // embate (attackAt) · voo dos recicladores desde o planeta que a recSource
+    // nomeia (o que tem mais), a 100%, com a flightTime corrigida · «envia às»
+    // = embate − voo (chegam mesmo em cima do embate). Sem planeta de origem
+    // conhecido, ou sem velocidade do Reciclador, recFlight/sendBy ficam null:
+    // mostra-se só o embate e diz-se que a hora de envio não dá para calcular —
+    // NUNCA se inventa uma hora.
+    recTiming(ogl, job)
+    {
+        const out = { impact:job?.attackAt || null, source:null, recFlight:null, sendBy:null };
+        try
+        {
+            if(!ogl || !job || !job.coords) return out;
+            const src = this.recSource(ogl, Math.max(1, job.recyclers || 0));
+            out.source = src.best || null;
+            if(!out.impact || !out.source) return out;
+            const from = (ogl.db.myPlanets?.[out.source.id] || {}).coords;
+            const maps = this.shipMaps(ogl);
+            const spd = maps.shipSpeed?.[209];
+            if(!from || !spd) return out;
+            const secs = this.flightTime({ distance:this.distance(ogl, from, job.coords), speedPct:100, fleetSpeed:ogl.server?.fleetSpeedWar || ogl.server?.fleetSpeed || ogl.db.serverData?.speedFleet || 1, shipSpeed:maps.shipSpeed }, { 209:Math.max(1, job.recyclers || 1) });
+            if(secs > 0) { out.recFlight = secs; out.sendBy = out.impact - secs * 1000; }
+        }
+        catch(e) {}
+        return out;
+    },
+    // 404 1.0.63 · cobertura da reciclagem: o MovementManager.check passa, em
+    // cada leitura, TODAS as missões Reciclar próprias a sair (instantâneo da
+    // lista de eventos). Para cada trabalho guardado, recArr = a chegada MAIS
+    // CEDO de uma Reciclar para as mesmas coordenadas que chegue ao embate ou
+    // depois dele (antes do embate ainda não há destroços — não cobre). Se o
+    // instantâneo já não trouxer nenhuma, o recArr sai (ele pode ter recolhido
+    // a frota — o aviso do «envia às» volta a valer). Só leitura, como tudo aqui.
+    recWatchRecycling(ogl, list)
+    {
+        try
+        {
+            if(!ogl || !Array.isArray(list)) return;
+            const jobs = this.recJobs(ogl);
+            if(!jobs.length) return;
+            let changed = false;
+            jobs.forEach(j =>
+            {
+                if(j.pending) return;
+                let best = null;
+                list.forEach(m =>
+                {
+                    if(!m || m.coords !== j.coords || !m.arrival) return;
+                    if(j.attackAt && m.arrival < j.attackAt) return;
+                    if(best == null || m.arrival < best) best = m.arrival;
+                });
+                if(best != null && j.recArr !== best) { j.recArr = best; changed = true; }
+                else if(best == null && j.recArr) { delete j.recArr; changed = true; }
+            });
+            if(changed) this.recSave(ogl, jobs);
+        }
+        catch(e) {}
+    },
+    // 404 1.0.63 · URL do envio de Reciclar do jogo, pré-preenchido: o padrão do
+    // clique no saque (1.0.45) — fleetdispatch com cp = planeta de origem,
+    // type=2 (campo de destroços), mission=8 (Reciclar), am209 = o número. Ao
+    // abrir, o prefillShipsFromUrl escreve as naves no formulário e confirma.
+    // O 404 NUNCA carrega no «Enviar» do jogo: quem envia é o Ricardo.
+    recDispatchUrl(ogl, job, source)
+    {
+        try
+        {
+            const [g, s, p] = String(job?.coords || '').split(':');
+            if(!source || !g) return '';
+            return `https://${window.location.host}/game/index.php?page=ingame&component=fleetdispatch&cp=${source.id}&galaxy=${g}&system=${s}&position=${p}&type=2&mission=8&am209=${Math.max(0, Math.round(job.recyclers || 0))}`;
+        }
+        catch(e) { return ''; }
+    },
+    // 404 1.0.63 (item 6, pedido do Ricardo às 02:06: «mal lanço o ataque devia
+    // criar um pop up para enviar os reciclas e a quantidade») · POP-UP de
+    // lançamento: um cartão visível com o plano inteiro e o botão que abre o
+    // envio de Reciclar do jogo já preenchido. Aparece DEPOIS do lançamento
+    // confirmado (a vigia só o vê na lista de eventos), fica em BAIXO no ecrã
+    // (não tapa a confirmação do envio do jogo), fecha no «Depois» — e a linha
+    // do painel de atenção fica com a mesma cadeia de tempos.
+    recLaunchPopup(ogl, job, m, tm)
+    {
+        try
+        {
+            tm = tm || this.recTiming(ogl, { ...job, attackAt:m?.arrival || job.attackAt });
+            const fn = n => Util.formatNumber(Math.round(n || 0));
+            const hms3 = ts => new Date(ts).toLocaleTimeString('pt-PT', { hour:'2-digit', minute:'2-digit', second:'2-digit' });
+            const dur = s => `${Math.floor(s / 3600)}h ${String(Math.floor(s % 3600 / 60)).padStart(2, '0')}m ${String(Math.floor(s % 60)).padStart(2, '0')}s`;
+            const url = tm.source ? this.recDispatchUrl(ogl, job, tm.source) : '';
+            const plan = tm.sendBy
+                ? `♻ Envia <b>${fn(job.recyclers)} recicladores</b> de ${tm.source.label}<br>🕒 Embate às <b>${hms3(tm.impact)}</b> · voo dos recicladores ${dur(tm.recFlight)}<br>⏰ <b>Envia os recicladores às ${hms3(tm.sendBy)}</b> para chegarem logo após o embate`
+                : `♻ Envia <b>${fn(job.recyclers)} recicladores</b><br>🕒 Embate às <b>${hms3(tm.impact || m?.arrival)}</b> · não consigo calcular a hora de envio (planeta de origem dos recicladores desconhecido)`;
+            document.querySelector('.dk_recPop')?.remove();
+            const pop = document.createElement('div');
+            pop.className = 'dk_recPop';
+            pop.setAttribute('style', 'position:fixed;left:50%;transform:translateX(-50%);bottom:22px;z-index:99999;width:min(520px,94vw);background:#0f172a;border:2px solid #fb923c;border-radius:12px;box-shadow:0 12px 40px rgba(0,0,0,.65);color:#e2e8f0;padding:14px 16px;font-size:14px;line-height:1.55');
+            pop.innerHTML = `<div style="font-size:16px;font-weight:900;color:#fb923c;margin-bottom:6px">⚔ Ataque lançado para [${job.coords}]</div>
+                <div>${plan}</div>
+                <div style="display:flex;gap:10px;margin-top:12px;flex-wrap:wrap">${url ? `<a href="${url}" style="background:#16a34a;color:#fff;font-weight:800;padding:9px 14px;border-radius:8px;text-decoration:none">♻ Preparar recicladores</a>` : ''}<button type="button" class="dk_recPopLater" style="background:#1e293b;color:#e2e8f0;border:1px solid #475569;font-weight:700;padding:9px 14px;border-radius:8px;cursor:pointer">Depois</button></div>
+                <div style="margin-top:8px;color:#94a3b8;font-size:12px">O botão abre o envio do jogo já preenchido — quem carrega em «Enviar» és tu. A cadeia de tempos fica na linha «por reciclar» do painel de atenção.</div>`;
+            pop.querySelector('.dk_recPopLater')?.addEventListener('click', () => { try { pop.remove(); } catch(e) {} });
+            document.body.appendChild(pop);
+        }
+        catch(e) {}
+    },
     // 404 1.0.44 · onde há recicladores (209): procura em todos os planetas/luas
     recSource(ogl, needed)
     {
@@ -24271,10 +24484,14 @@ const CmdSim =
             const fuel = src.best && src.best.n >= plan.recyclers ? (this.recFuelFrom(ogl, src.best.id, msg.coords, plan.recyclers) || 0) : 0;
             const job = { coords:msg.coords, type:(msg.defenderSpace?.type == 3 || msg.defenderSpace?.type == 'moon') ? 3 : 1, recyclers:plan.recyclers, debris:restRaw, fuel, fieldRaw:restRaw, reaperRaw:0, fieldMSU:Math.round(fieldMSU), reaperMSU:0, netMSU:Math.round(fieldMSU - Util.getMSU(0, 0, fuel, ratio)), originID:src.best?.id || null, flight:0, attackAt:battleAt, src:'report', repId };
             const WIN = 6 * 3600000;
-            const ix = jobs.findIndex(j => j.coords === job.coords && !j.repId && (j.attackAt == null || Math.abs(j.attackAt - battleAt) <= WIN));
+            // 404 1.0.63 · uma linha PENDENTE das mesmas coordenadas casa SEMPRE:
+            // nasceu deste ataque (a vigia viu-o a sair) e é ela que o relatório
+            // promove — nunca nasce uma segunda linha ao lado dela.
+            const ix = jobs.findIndex(j => j.coords === job.coords && !j.repId && (j.pending || j.attackAt == null || Math.abs(j.attackAt - battleAt) <= WIN));
             if(ix >= 0)
             {
                 const merged = { ...jobs[ix], ...job, id:jobs[ix].id, at:jobs[ix].at };
+                delete merged.pending; // 404 1.0.63 · promovida: os números reais substituem o «a aguardar»
                 jobs[ix] = merged;
                 this.recSave(ogl, jobs);
                 return merged;
@@ -24771,6 +24988,7 @@ const CmdSim =
                         <span style="color:${have >= e.recyclers ? '#bbf7d0' : '#fecaca'};font-size:12px">${have >= e.recyclers ? `✔ tens ${fn(have)}` : `⚠ só tens ${fn(have)}`}</span></div>
                         ${rp.reaperRaw > 0 ? `<div>🌾 Destroços esperados ~${f(rp.fieldMSU)} MSU: as <b>Ceifeiras trazem ~${f(rp.reaperMSU)}</b> durante o ataque; ficam ~${f(rp.restMSU)} MSU (~${f(rp.restRaw)} metal+cristal) para os recicladores.</div>` : ''}
                         <div>♻ Recicladores a enviar: <span class="dk_recN">${fn(rp.recyclers)}</span> para ~${f(rp.restRaw)} de destroços (metal+cristal) · ≈ ${fn(rp.fuelDeut)} deutério (ida e volta) · destroços líquidos ~${f(rp.netMSU)} MSU · viagem ${hm(tRec)} · ${have >= e.recyclers ? `tens ${fn(have)} neste planeta ✔` : `<span style="color:#f87171">só tens ${fn(have)} neste planeta</span> · ${this.recSourceText(ogl, e.recyclers)}`}</div>
+                        ${(() => { const tm = this.recTiming(ogl, { coords, recyclers:e.recyclers, attackAt:Date.now() + t * 1000 }); const hms3 = ts => new Date(ts).toLocaleTimeString('pt-PT', { hour:'2-digit', minute:'2-digit', second:'2-digit' }); return tm.sendBy ? `<div>🕒 Embate ~<b>${hms3(tm.impact)}</b> · voo dos recicladores <b>${hm(tm.recFlight)}</b> de ${tm.source.label} · <b>envia os recicladores às ${hms3(tm.sendBy)}</b> para chegarem logo após o embate — a partir do embate o campo de destroços fica visível para todos na Galáxia.</div>` : `<div>🕒 Embate ~<b>${hms3(tm.impact)}</b> · não consigo calcular a hora de envio dos recicladores (planeta de origem desconhecido).</div>`; })()}
                         <small>O jogo só deixa enviar a missão Reciclar depois do combate (quando o campo de destroços já existe). Quando o ataque chegar, abre a Galáxia e carrega em "Recolher" no campo de destroços.</small>
                         <a class="ogl_button dk_simSend dk_simGal" data-rec-coords="${coords}" href="${galUrl}">🌌 Abrir a Galáxia · enviar ♻ ${fn(e.recyclers)} recicladores</a></div>`;
                 })() : ''}
@@ -29606,6 +29824,21 @@ const CmdHub =
             const jobs = CmdSim.recJobs(ogl);
             jobs.slice(0, 3).forEach(j =>
             {
+                // 404 1.0.63 · linha PENDENTE (ataque lançado à mão, sem trabalho do
+                // simulador): não há número nenhum para mostrar — inventar um seria
+                // mentir. Diz-se o que se sabe (coordenadas + chegada) e espera-se
+                // pelo relatório de combate, que promove a linha a trabalho a sério.
+                if(j.pending)
+                {
+                    const arrivedP = j.attackAt ? now > j.attackAt : null;
+                    const whenP = j.attackAt ? (arrivedP ? 'o ataque já chegou — lê o relatório de combate nas Mensagens para o 404 saber o número' : `ataque chega ~${new Date(j.attackAt).toLocaleTimeString('pt-PT', { hour:'2-digit', minute:'2-digit' })}`) : 'a aguardar o relatório de combate';
+                    const [g2, s2, p2] = String(j.coords).split(':');
+                    const galUrlP = `https://${location.host}/game/index.php?page=ingame&component=galaxy${curCp ? `&cp=${curCp}` : ''}&galaxy=${g2}&system=${s2}&position=${p2}`;
+                    row(arrivedP ? 'red' : 'orange', '♻', `Por reciclar — [${j.coords}]`,
+                        `a aguardar o relatório de combate para o número de recicladores · ${whenP}.`,
+                        { href:galUrlP, label:'🌌 Abrir Galáxia' }, j.id);
+                    return;
+                }
                 const src = CmdSim.recSource(ogl, j.recyclers);
                 // 404 1.0.50 · os MESMOS números do simulador (recPlan): o deutério
                 // calcula-se da origem onde os recicladores estão (src.best), com a
@@ -29619,8 +29852,32 @@ const CmdHub =
                 const when = j.attackAt ? (arrived ? 'o ataque já chegou — podes enviar a Reciclar' : `ataque chega ~${new Date(j.attackAt).toLocaleTimeString('pt-PT', { hour:'2-digit', minute:'2-digit' })} — só depois disso`) : 'envia a Reciclar quando o combate acabar';
                 const [g, s, p] = String(j.coords).split(':');
                 const galUrl = `https://${location.host}/game/index.php?page=ingame&component=galaxy${curCp ? `&cp=${curCp}` : ''}&galaxy=${g}&system=${s}&position=${p}`;
-                row(arrived ? 'red' : 'orange', '♻', `Por reciclar: ${f(j.recyclers)} recicladores para [${j.coords}]`,
-                    `${splitTxt}${f(j.recyclers)} recicladores · ≈ ${f(fuelDeut)} deutério (ida e volta)${netMSU ? ` · destroços líquidos ~${f(netMSU)} MSU` : ''} · ${srcTxt} · ${when}. O jogo só deixa Reciclar depois do combate.`,
+                // 404 1.0.63 · cadeia de tempos (item 5, da MESMA recTiming do
+                // cartão e do pop-up): embate com segundos · voo dos recicladores
+                // da origem · «envia às». A cobertura (a Reciclar dele já vai a
+                // caminho, recArr posto pela vigia) vence o aviso e põe a linha
+                // em ciano; passado o «envia às» sem cobertura e ainda ANTES do
+                // embate, escala a vermelho com «⚠ já devias ter enviado» —
+                // distinto do vermelho de «o ataque já chegou» (esse é o arrived).
+                const tm = CmdSim.recTiming(ogl, j);
+                const hms3 = ts => new Date(ts).toLocaleTimeString('pt-PT', { hour:'2-digit', minute:'2-digit', second:'2-digit' });
+                const durS = s => `${Math.floor(s / 3600)}h ${String(Math.floor(s % 3600 / 60)).padStart(2, '0')}m ${String(Math.floor(s % 60)).padStart(2, '0')}s`;
+                let sev = arrived ? 'red' : 'orange', chain = '';
+                if(j.recArr && (!j.attackAt || j.recArr >= j.attackAt))
+                {
+                    const mins = j.attackAt ? Math.max(0, Math.round((j.recArr - j.attackAt) / 60000)) : 0;
+                    chain = `✓ recicladores a caminho — chegam ${hms3(j.recArr)} (${mins} min depois do embate)`;
+                    sev = 'cyan';
+                }
+                else if(tm.sendBy)
+                {
+                    chain = `embate às ${hms3(tm.impact)} · voo dos recicladores ${durS(tm.recFlight)} de ${tm.source.label} · envia os recicladores às ${hms3(tm.sendBy)} para chegarem logo após o embate`;
+                    if(!arrived && now > tm.sendBy) { sev = 'red'; chain = `⚠ já devias ter enviado os recicladores · ${chain}`; }
+                }
+                else if(tm.impact)
+                    chain = `embate às ${hms3(tm.impact)} · não consigo calcular a hora de envio dos recicladores (planeta de origem/velocidade desconhecidos)`;
+                row(sev, '♻', `Por reciclar: ${f(j.recyclers)} recicladores para [${j.coords}]`,
+                    `${splitTxt}${f(j.recyclers)} recicladores · ≈ ${f(fuelDeut)} deutério (ida e volta)${netMSU ? ` · destroços líquidos ~${f(netMSU)} MSU` : ''} · ${srcTxt} · ${when}${chain ? ` · ${chain}` : ''}. O jogo só deixa Reciclar depois do combate.`,
                     { href:galUrl, label:'🌌 Abrir Galáxia' }, j.id);
             });
         }
@@ -30491,9 +30748,13 @@ const CmdVersion =
 {
     LOG:
     [
-        { v:'2.0.13', date:'11/12/2026', changes:
+        { v:'2.0.14', date:'11/12/2026', changes:
         [
-            '⚔ Simulador — três correcções: (1) o cartão da melhor frota chamava-se «Melhor ROI», mas a ordenação sempre foi por lucro — chama-se agora «Maior lucro», que é o que ele sempre fez. (2) Os teus bónus de formas de vida de combate passam a ser lidos por planeta de origem: cada planeta usa os bónus dele, em vez de uma fotografia única a servir para todos. (3) A ordem das frotas passa a usar uma estimativa prudente do lucro (o limite inferior do intervalo de confiança) em vez da média crua: uma frota com resultados aos saltos já não ganha a uma frota estável só por sorte. Os números mostrados nos cartões não mudam — muda só a ordem.',
+            '♻⏰ NOVO — reciclagem sem esquecimentos: quando lanças um ataque para o qual usaste o simulador (o «Preencher no envio de frota»), abre um pop-up com quantos recicladores enviar, a hora do embate e a que horas os deves lançar, com o botão «Preparar recicladores» — abre o envio Reciclar do jogo já preenchido com o número, e quem carrega em «Enviar» és tu, como sempre. O lembrete «por reciclar» passa a mostrar, ainda antes do embate, toda a cadeia de tempos (embate, voo dos recicladores, hora de envio) e o estado «✓ recicladores a caminho» quando os teus já vão a voar; se lançares o ataque à mão, sem simulador, o lembrete fica pendente e completa-se sozinho com o número real quando leres o relatório de combate. CORRECÇÃO — os tempos de voo do simulador estavam cerca de 10× mais curtos do que no jogo (faltava um zero na fórmula): os tempos de viagem, as horas de chegada e o lucro/hora passam a estar certos — verificado contra um voo real: estimativa 03:11, o jogo marcou 03:10:26. Os custos de deutério já estavam certos e não mudam.',
+        ] },
+        { v:'1.0.63', date:'11/12/2026', changes:
+        [
+            '♻⏰ Reciclagem a horas certas — pop-up ao lançar, cadeia de tempos e tempo de voo corrigido: (1) POP-UP AO LANÇAR: quando lanças um ataque para o qual o simulador guardou o lembrete «por reciclar» (pelo «Preencher no envio de frota»), abre um pop-up com o plano — «⚔ Ataque lançado para [coordenadas]», a hora do embate, quantos recicladores enviar, de que planeta, quanto dura o voo deles e a que horas os deves enviar para chegarem logo após o embate — com o botão «Preparar recicladores», que abre o envio de Reciclar do jogo já preenchido com o número (quem carrega em «Enviar» no jogo és tu; o 404 nunca envia frotas). Um pop-up por lançamento, sem repetições ao mudar de página; no «Depois» fecha, e a conta fica na linha do painel de atenção. (2) CADEIA DE TEMPOS NA LINHA «POR RECICLAR»: embate às HH:MM:SS · voo dos recicladores · «envia os recicladores às HH:MM:SS»; se essa hora passar sem enviares, a linha avisa a vermelho «⚠ já devias ter enviado os recicladores» ainda ANTES do embate (a partir do embate, o campo de destroços fica visível para todos na Galáxia e pode ser roubado); se a tua missão Reciclar já for a caminho, a linha mostra «✓ recicladores a caminho — chegam HH:MM:SS (X min depois do embate)» e o aviso não dispara. O cartão do simulador mostra a mesma conta antes de lançares, para preparares os recicladores com tempo. (3) ATAQUE LANÇADO À MÃO: sem passar pelo simulador, o 404 vê o ataque na lista de movimentos e cria a linha «por reciclar» no painel de atenção SEM número — não inventa nada; quando leres o relatório de combate, a linha ganha o número real de recicladores (a conta de sempre, dos destroços verdadeiros). (4) TEMPO DE VOO CORRIGIDO: a fórmula tinha um zero a menos e as viagens saíam cerca de 10× mais curtas do que no jogo (ex.: Lua a1-h → [1:125:10] dava 7 min em vez de ~1h14) — os tempos de viagem, o lucro/hora e a hora de chegada guardada nos lembretes passam a bater com o jogo. A distância e o deutério foram auditados e já estavam certos.',
         ] },
         { v:'1.0.62', date:'11/12/2026', changes:
         [
