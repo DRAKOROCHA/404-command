@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.19
+// @version         2.0.20
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND: PNA, cartões compactos, setas exteriores e atalhos de frota corrigidos · 1.0.44 (simplificação do painel de espionagem + lembrete «por reciclar» do simulador; 1.0.43 intacta)
@@ -14753,7 +14753,8 @@ class MessageManager extends Manager
             smallBtn.onclick = () =>
             {
                 const minLoot = o.spyMinLoot || 0;
-                if(!minLoot) { smallBtn.textContent = '🗑 Escolhe primeiro o saque mínimo'; setTimeout(() => smallBtn.textContent = smallLabel(), 2500); return; }
+                // 404 1.0.72 · sem mínimo escolhido, o item também ABRE a escolha dentro do menu «Limpar» (cmdShowMinPick, registado na construção do menu, mais abaixo): antes só piscava esta etiqueta e a escolha vivia no seletor da barra de filtros — longe do menu, e escolhê-la reconstruía a tabela e fechava o menu; ao vivo (11.12, 1.0.71) o fluxo morria aqui e nada se podia apagar.
+                if(!minLoot) { smallBtn.textContent = '🗑 Escolhe primeiro o saque mínimo'; setTimeout(() => smallBtn.textContent = smallLabel(), 2500); MessageManager.cmdShowMinPick?.(); return; }
                 // 404 1.0.28: "Apagar os pequenos" nunca apaga um saque desconhecido ("?") —
                 // antes um "?" valia 0 e era apagado como se fosse um alvo pequeno
                 const ids = Object.values(this.messageDB || {}).filter(m => m?.id && !m.lootUnknown && m.wave1 !== undefined && ((o.spyTableMSU ? m.msu : m.wave1) || 0) < minLoot).map(m => m.id);
@@ -14917,6 +14918,86 @@ class MessageManager extends Manager
                 const ar = row('⭐ Alvo', '#fb923c', [suggBtn, suggInfo, suggGo, suggRec], true);
                 [sep, allPages].forEach(el => { if(el != sep) el.style.padding = '5px 9px'; ar.appendChild(el); });
                 row('🔍 Filtrar', '#38bdf8', [...toggles, defSel, minSel, note], true);
+                // 404 1.0.71 · CAMADA DE TOPO dos menus da tabela de espionagem (o
+                // «Limpar» daqui e o «…» de cada linha, em loadSpyTable): os dois
+                // menus passam a abrir FORA da tabela, num contentor filho directo
+                // do body. Ao vivo (11.12.2026, 2.0.18) os itens do menu «…» não
+                // recebiam cliques — o clique atravessava o menu e caía na linha
+                // por baixo (carregar em «Ver relatório» abriu o ENVIO DE ATAQUE
+                // pré-preenchido da linha), o hover não respondia e o «Limpar»
+                // era translúcido e cortado. A 1.0.67 tinha tornado o menu «…»
+                // visível com um position:fixed DENTRO da célula das acções — mas
+                // a célula (span.ogl_actions, filha directa da grelha) tem
+                // height:24px + overflow:hidden + position:relative pela folha
+                // base (.ogl_spyLine>div>*), e o menu continuava no contexto de
+                // empilhamento e de hit-test da linha: quem ganhava o clique era
+                // o conteúdo da linha. Na camada de topo nada disto existe: o
+                // contentor é fixed com pointer-events:none (não tapa a página) e
+                // cada menu aberto é filho dele, com position:fixed +
+                // pointer-events:auto + z-index acima da UI do jogo — o clique é
+                // do menu, nunca da linha. Fechar devolve o menu à casa (a célula
+                // ou o embrulho onde nasceu), por isso o fluxo de sempre — menus
+                // recriados a cada render — não muda nada.
+                if(!MessageManager.cmdTopMenus)
+                {
+                    MessageManager.cmdTopMenus = true;
+                    MessageManager.topLayer = () =>
+                    {
+                        let layer = document.querySelector('#cmd_topMenus');
+                        if(!layer)
+                        {
+                            layer = Util.addDom('div', { parent:document.body });
+                            layer.id = 'cmd_topMenus';
+                            layer.style.cssText = 'position:fixed;inset:0;z-index:100000;pointer-events:none';
+                        }
+                        return layer;
+                    };
+                    MessageManager.menuHide = menu =>
+                    {
+                        if(!menu) return;
+                        menu.style.display = 'none';
+                        const layer = document.querySelector('#cmd_topMenus');
+                        if(layer && menu.parentElement === layer)
+                        {
+                            const home = menu._cmdHome;
+                            if(home && home.isConnected) home.appendChild(menu);
+                            else menu.remove();
+                        }
+                    };
+                    MessageManager.menuHideAll = () => { document.querySelectorAll('.ogl_rowMenu, .cmd_limparMenu').forEach(m => MessageManager.menuHide(m)); };
+                    MessageManager.menuShow = (menu, anchor, align) =>
+                    {
+                        MessageManager.menuHideAll();
+                        if(!menu._cmdHome || !menu._cmdHome.isConnected) menu._cmdHome = menu.parentElement;
+                        const layer = MessageManager.topLayer();
+                        layer.appendChild(menu);
+                        menu.style.position = 'fixed';
+                        menu.style.pointerEvents = 'auto';
+                        menu.style.zIndex = '100001';
+                        menu.style.visibility = 'hidden';
+                        menu.style.display = 'block';
+                        const a = anchor.getBoundingClientRect();
+                        const mw = menu.offsetWidth || 0, mh = menu.offsetHeight || 0;
+                        let top = a.bottom + 4;
+                        if(top + mh > window.innerHeight - 8) top = Math.max(8, a.top - 4 - mh);
+                        let left = align === 'left' ? a.left : a.right - mw;
+                        left = Math.min(Math.max(8, left), Math.max(8, window.innerWidth - mw - 8));
+                        menu.style.top = top + 'px';
+                        menu.style.left = left + 'px';
+                        menu.style.right = 'auto';
+                        menu.style.bottom = 'auto';
+                        menu.style.visibility = 'visible';
+                    };
+                    // fechos únicos dos dois menus: clique fora e Esc (o «Limpar»
+                    // não tinha Esc; os cliques nos botões e nos itens fazem
+                    // stopPropagation, e um clique DENTRO da camada nunca fecha).
+                    // 404 1.0.72 · o mesmo Esc fecha também o painel «Ver saque
+                    // por vaga» embutido que estiver aberto (o .ogl_more da
+                    // tabela; o painel da Galáxia fecha por display e não entra
+                    // aqui) — antes só fechava alternando a entrada do menu «…».
+                    document.addEventListener('click', ev => { if(!ev.target.closest?.('#cmd_topMenus') && !ev.target.closest?.('.ogl_rowMenuWrap') && !ev.target.closest?.('.cmd_limparWrap')) MessageManager.menuHideAll(); });
+                    document.addEventListener('keydown', ev => { if(ev.key === 'Escape') { MessageManager.menuHideAll(); document.querySelectorAll('.ogl_more.dk_lootTierPanel:not(.ogl_hidden)').forEach(p => p.classList.add('ogl_hidden')); } });
+                }
                 // 404 1.0.44 · a limpeza é UM menu «Limpar» (antes eram 4 botões + caixote
                 // espalhados, o vermelho ao lado dos filtros, numa linha própria): as ações
                 // e as confirmações em 2 toques ficam iguais, só muda a arrumação; o seletor
@@ -14929,20 +15010,73 @@ class MessageManager extends Manager
                 limparBtn.title = 'Apagar relatórios de espionagem (antigos, em ataque, pequenos ou todos)';
                 const limparMenu = Util.addDom('div', { parent:limparWrap });
                 limparMenu.classList.add('cmd_limparMenu');
-                limparMenu.style.cssText = 'display:none;position:absolute;left:0;top:calc(100% + 4px);z-index:1000;min-width:340px;background:#0f172a;border:1px solid #f87171;border-radius:8px;padding:5px;box-shadow:0 8px 24px rgba(0,0,0,.55)';
-                const _menuRow = (...els) => { const w = Util.addDom('div', { parent:limparMenu }); w.style.cssText = 'display:flex;gap:5px;align-items:center;padding:3px'; els.forEach(el => { el.style.flex = '1'; el.style.minWidth = '0'; w.appendChild(el); }); return w; };
+                // 404 1.0.71 · painel OPACO (fundo sólido da aliança, opacity:1 — o
+                // conteúdo da tabela já não se vê através) e largura à medida do
+                // item mais comprido (max-content, com tecto para ecrãs estreitos);
+                // ao abrir, o menuShow da camada de topo trata da posição fixed.
+                limparMenu.style.cssText = 'display:none;position:absolute;left:0;top:calc(100% + 4px);z-index:100001;width:max-content;max-width:min(560px,calc(100vw - 16px));background:#0f172a;opacity:1;border:1px solid #f87171;border-radius:8px;padding:5px;box-shadow:0 8px 24px rgba(0,0,0,.55)';
+                const _menuRow = (...els) => { const w = Util.addDom('div', { parent:limparMenu }); w.style.cssText = 'display:flex;gap:5px;align-items:center;padding:3px'; els.forEach(el => { el.style.flex = '1 1 auto'; el.style.minWidth = '0'; w.appendChild(el); }); return w; };
                 _menuRow(delBtn, hoursSel);
                 _menuRow(atkBtn);
                 _menuRow(smallBtn);
+                // 404 1.0.72 · seletor do saque mínimo DENTRO do menu «Limpar»,
+                // logo abaixo do item dos pequenos, escondido até ser preciso.
+                // Vive dentro do próprio menu, por isso sobrevive à camada de
+                // topo da 1.0.71 (é o menu que muda de casa, com tudo o que tem
+                // dentro). Escolher grava o MESMO o.spyMinLoot do filtro (save
+                // + cmdSaveSpyFilters + sincroniza o seletor da barra) e NÃO
+                // chama loadSpyTable — reconstruir fecharia o menu a meio do
+                // fluxo; o apagar continua no armar de dois toques do item.
+                const minPickRow = Util.addDom('div', { parent:limparMenu });
+                minPickRow.style.cssText = 'display:none;padding:3px';
+                const minPickSel = Util.addDom('select', { parent:minPickRow, class:'cmd_spyMinPick dropdownInitialized' });
+                minPickSel.style.cssText = 'width:100%;padding:6px;background:#1f3446;color:#fff;border:1px solid #3d6a8f;border-radius:5px';
+                minPickSel.title = 'Saque mínimo para «Apagar os pequenos» — é o mesmo valor do filtro «saque mínimo» da barra';
+                minPickSel.innerHTML = '<option value="">escolhe o saque mínimo…</option>' + [500000, 1000000, 2000000, 5000000, 10000000, 20000000, 50000000, 100000000].map(v => `<option value="${v}">apagar saque < ${fmtM(v)}</option>`).join('') + '<option value="custom">outro valor…</option>';
+                MessageManager.cmdShowMinPick = () =>
+                {
+                    minPickRow.style.display = 'block';
+                    // o menu cresceu com a linha nova: se sair do ecrã por baixo, sobe o que faltar
+                    const r = limparMenu.getBoundingClientRect();
+                    if(r.bottom > window.innerHeight - 8) limparMenu.style.top = Math.max(8, (parseFloat(limparMenu.style.top) || 0) - (r.bottom - (window.innerHeight - 8))) + 'px';
+                };
+                minPickSel.onchange = () =>
+                {
+                    let v = minPickSel.value;
+                    if(v == 'custom')
+                    {
+                        const typed = window.prompt('Saque mínimo em milhões (ex.: 3 = 3M):', String((o.spyMinLoot || 0) / 1e6));
+                        if(typed === null) { minPickSel.value = ''; return; }
+                        v = Math.max(0, Math.round(parseFloat(String(typed).replace(',', '.')) * 1e6) || 0);
+                    }
+                    v = parseInt(v) || 0;
+                    if(!v) { minPickSel.value = ''; return; }
+                    o.spyMinLoot = v;
+                    this.ogl.save?.();
+                    this.cmdSaveSpyFilters?.();
+                    const barSel = this.spytable?.querySelector('.cmd_spyMinSel');
+                    if(barSel) barSel.value = String(v);
+                    minPickRow.style.display = 'none';
+                    minPickSel.value = '';
+                    smallBtn.textContent = smallLabel();
+                };
                 _menuRow(allBtn);
+                // 404 1.0.71 · itens numa só linha, sem cortes a meio da palavra:
+                // o menu tem a largura do item mais comprido (max-content) e os
+                // botões não partem o texto; só no tecto do ecrã (max-width do
+                // menu) é que o texto leva reticências. O seletor de horas não
+                // estica (flex:none) — quem estica é o botão dos antigos. Hover
+                // com resposta visual nos botões do menu e no botão que o abre.
+                [delBtn, atkBtn, smallBtn, allBtn].forEach(b => { b.style.whiteSpace = 'nowrap'; b.style.overflow = 'hidden'; b.style.textOverflow = 'ellipsis'; });
+                hoursSel.style.flex = '0 0 auto';
+                [limparBtn, delBtn, atkBtn, smallBtn, allBtn].forEach(b => { b.addEventListener('mouseenter', () => b.style.filter = 'brightness(1.3)'); b.addEventListener('mouseleave', () => b.style.filter = ''); });
                 // o seletor de horas fica colado ao botão que usa
                 delBtn.style.borderRadius = '5px 0 0 5px'; hoursSel.style.borderRadius = '0 5px 5px 0'; hoursSel.style.marginLeft = '-6px'; hoursSel.title = 'Idade a partir da qual "Apagar relatórios antigos" apaga';
-                limparBtn.onclick = ev => { ev.stopPropagation(); const open = limparMenu.style.display !== 'none'; document.querySelectorAll('.cmd_limparMenu').forEach(m => m.style.display = 'none'); limparMenu.style.display = open ? 'none' : 'block'; };
-                // fechar ao clicar fora (um só ouvinte por página); ao clicar num item armado o menu fica aberto para o 2.º toque
-                if(!MessageManager.cmdLimparDoc) { MessageManager.cmdLimparDoc = true; document.addEventListener('click', ev => { if(!ev.target.closest?.('.cmd_limparWrap')) document.querySelectorAll('.cmd_limparMenu').forEach(m => m.style.display = 'none'); }); }
+                limparBtn.onclick = ev => { ev.stopPropagation(); if(limparMenu.style.display !== 'none') MessageManager.menuHide(limparMenu); else MessageManager.menuShow(limparMenu, limparBtn, 'left'); };
+                // fechar ao clicar fora e com Esc: ouvinte único da camada de topo (1.0.71, no registo cmdTopMenus acima); ao clicar num item armado o menu fica aberto para o 2.º toque
                 // fechar depois de uma ação executada: o item estava armado (confirm=1) antes do clique
                 limparMenu.addEventListener('pointerdown', ev => { const it = ev.target.closest?.('[data-confirm]'); limparMenu._wasArmed = it ? it.dataset.confirm : ''; });
-                limparMenu.addEventListener('click', ev => { if(limparMenu._wasArmed == '1') setTimeout(() => { limparMenu.style.display = 'none'; }, 600); });
+                limparMenu.addEventListener('click', ev => { if(limparMenu._wasArmed == '1') setTimeout(() => MessageManager.menuHide(limparMenu), 600); });
                 const lr = row('🗑 Limpar', '#f87171', [limparWrap], true);
             }
             // 404 1.0.47 · a leitura automática ao abrir foi REMOVIDA (bug: a página
@@ -16026,88 +16160,26 @@ class MessageManager extends Manager
             // área a sério depois dos cortes dos antepassados) e, se falhar,
             // saltar para position:fixed preso ao ecrã — visível por
             // construção. O Esc passa a fechar (antes não havia handler).
+            // 404 1.0.71 · a colocação do menu «…» muda de casa: a verificação +
+            // fallback da 1.0.67 (rowMenuVisible/rowMenuOpen com fixed DENTRO
+            // da célula) saem — ao vivo o menu via-se mas os cliques caíam na
+            // linha por baixo, porque o menu continuava no contexto da célula.
+            // Agora rowMenuOpen é só o nome de sempre a encaminhar para a
+            // camada de topo (menuShow, registada em initSpyTable): ao abrir,
+            // o menu sai da célula para um contentor filho directo do body,
+            // com position:fixed e pointer-events:auto — visível e clicável
+            // por construção, sem verificação nenhuma.
             if(!MessageManager.cmdRowMenuPlace)
             {
                 MessageManager.cmdRowMenuPlace = true;
-                MessageManager.rowMenuVisible = menu =>
-                {
-                    try
-                    {
-                        if(!menu || menu.isConnected === false) return false;
-                        let node = menu;
-                        while(node)
-                        {
-                            const cs = (typeof getComputedStyle === 'function') ? getComputedStyle(node) : null;
-                            if(cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse')) return false;
-                            node = node.parentElement;
-                        }
-                        const r = menu.getBoundingClientRect();
-                        if(!r || r.width < 100 || r.height < 24) return false;
-                        let x0 = Math.max(r.left, 0), y0 = Math.max(r.top, 0);
-                        let x1 = Math.min(r.right, window.innerWidth || 0), y1 = Math.min(r.bottom, window.innerHeight || 0);
-                        if(x1 - x0 < 100 || y1 - y0 < 24) return false;
-                        // cortes dos antepassados: com position:absolute,
-                        // qualquer antepassado com overflow != visible corta o
-                        // menu à sua caixa; com position:fixed o overflow NÃO
-                        // corta (só um antepassado com transform/filter o
-                        // conteria e cortaria).
-                        const fixed = (typeof getComputedStyle === 'function') && getComputedStyle(menu).position === 'fixed';
-                        node = menu.parentElement;
-                        while(node)
-                        {
-                            const cs = (typeof getComputedStyle === 'function') ? getComputedStyle(node) : null;
-                            if(cs)
-                            {
-                                const contains = fixed
-                                    ? ((cs.transform && cs.transform !== 'none') || (cs.filter && cs.filter !== 'none'))
-                                    : (cs.overflowX !== 'visible' || cs.overflowY !== 'visible');
-                                if(contains)
-                                {
-                                    const a = node.getBoundingClientRect();
-                                    x0 = Math.max(x0, a.left); y0 = Math.max(y0, a.top);
-                                    x1 = Math.min(x1, a.right); y1 = Math.min(y1, a.bottom);
-                                    if(x1 - x0 < 100 || y1 - y0 < 24) return false;
-                                }
-                            }
-                            node = node.parentElement;
-                        }
-                        return true;
-                    }
-                    catch(error) { return false; }
-                };
-                MessageManager.rowMenuOpen = (wrap, btn, menu) =>
-                {
-                    // colocação primária: a de sempre, absoluta junto ao botão
-                    menu.style.position = 'absolute';
-                    menu.style.left = 'auto';
-                    menu.style.right = '0';
-                    const r = wrap.getBoundingClientRect();
-                    const flip = r.bottom + 170 > window.innerHeight;
-                    menu.style.top = flip ? 'auto' : 'calc(100% + 4px)';
-                    menu.style.bottom = flip ? 'calc(100% + 4px)' : 'auto';
-                    menu.style.display = 'block';
-                    if(MessageManager.rowMenuVisible(menu)) return;
-                    // plano B: fixed preso ao ecrã — por baixo do botão se
-                    // couber, senão por cima; encostado à direita do botão e
-                    // sempre dentro do ecrã. Visível por construção.
-                    const b = btn.getBoundingClientRect();
-                    const mw = menu.offsetWidth || 230, mh = menu.offsetHeight || 150;
-                    const top = (b.bottom + 4 + mh <= window.innerHeight) ? b.bottom + 4 : Math.max(8, b.top - 4 - mh);
-                    const left = Math.min(Math.max(8, b.right - mw), Math.max(8, window.innerWidth - mw - 8));
-                    menu.style.position = 'fixed';
-                    menu.style.top = top + 'px';
-                    menu.style.bottom = 'auto';
-                    menu.style.right = 'auto';
-                    menu.style.left = left + 'px';
-                };
-                document.addEventListener('keydown', ev => { if(ev.key === 'Escape') document.querySelectorAll('.ogl_rowMenu').forEach(m => m.style.display = 'none'); });
+                MessageManager.rowMenuOpen = (wrap, btn, menu) => MessageManager.menuShow(menu, btn);
             }
             actions.style.position = 'relative';
             actions.classList.add('ogl_rowMenuWrap');
             const rowMenu = Util.addDom('div', { parent:actions });
             rowMenu.classList.add('ogl_rowMenu');
-            rowMenu.style.cssText = 'display:none;position:absolute;right:0;top:calc(100% + 4px);z-index:1000;min-width:230px;background:#0f172a;border:1px solid #38bdf8;border-radius:8px;padding:5px;box-shadow:0 8px 24px rgba(0,0,0,.55)';
-            const rowMenuItem = (label, fn) => { const it = Util.addDom('div', { parent:rowMenu, child:label }); it.style.cssText = 'padding:7px 10px;border-radius:5px;cursor:pointer;font-weight:700;color:#e2e8f0'; it.onclick = ev => { ev.stopPropagation(); rowMenu.style.display = 'none'; fn(); }; return it; };
+            rowMenu.style.cssText = 'display:none;position:absolute;right:0;top:calc(100% + 4px);z-index:100001;width:max-content;max-width:calc(100vw - 16px);background:#0f172a;opacity:1;border:1px solid #38bdf8;border-radius:8px;padding:5px;box-shadow:0 8px 24px rgba(0,0,0,.55)';
+            const rowMenuItem = (label, fn) => { const it = Util.addDom('div', { parent:rowMenu, child:label }); it.style.cssText = 'display:block;padding:8px 12px;border-radius:5px;cursor:pointer;font-weight:700;color:#e2e8f0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:min(440px,calc(100vw - 32px))'; it.title = label; it.addEventListener('mouseenter', () => it.style.background = 'rgba(56,189,248,.18)'); it.addEventListener('mouseleave', () => it.style.background = ''); it.onclick = ev => { ev.stopPropagation(); MessageManager.menuHide(rowMenu); fn(); }; return it; };
             // 404 1.0.45 · o relatório continua acessível na linha: no nome do jogador e aqui
             rowMenuItem('Ver relatório', () => { window.location.href = lootHref; });
             // 404 1.0.48 · PNA a partir desta linha (jogador e, se a linha a conhecer, a aliança)
@@ -16121,14 +16193,14 @@ class MessageManager extends Manager
             }
             const wavesItem = !pna ? rowMenuItem('Ver saque por vaga', () => more.classList.toggle('ogl_hidden')) : null; // 404 1.0.66 · em PNA não há entrada de vagas
             if(this.ogl.ptreKey) rowMenuItem('Enviar este relatório para o PTRE', () => this.ogl.PTRE.postSpyReport(message.api));
-            if(!MessageManager.cmdRowMenuDoc) { MessageManager.cmdRowMenuDoc = true; document.addEventListener('click', ev => { if(!ev.target.closest?.('.ogl_rowMenuWrap')) document.querySelectorAll('.ogl_rowMenu').forEach(m => m.style.display = 'none'); }); }
+            // 404 1.0.71 · o fecho por clique-fora e o Esc são os ouvintes únicos da camada de topo (registo cmdTopMenus, em initSpyTable) — o ouvinte próprio que aqui estava saiu.
             const moreBtn = Util.addDom('div',
             {
                 class:'ogl_button material-icons ogl_moreButton tooltip',
                 title:'Mais ações',
                 parent:actions,
                 child:'more_horiz',
-                onclick:(ev, btnEl) => { ev.stopPropagation(); const open = rowMenu.style.display !== 'none'; document.querySelectorAll('.ogl_rowMenu').forEach(m => m.style.display = 'none'); if(!open) { if(wavesItem) wavesItem.textContent = more.classList.contains('ogl_hidden') ? 'Ver saque por vaga' : 'Esconder saque por vaga'; MessageManager.rowMenuOpen(actions, btnEl, rowMenu); } }
+                onclick:(ev, btnEl) => { ev.stopPropagation(); if(rowMenu.style.display !== 'none') { MessageManager.menuHide(rowMenu); return; } if(wavesItem) wavesItem.textContent = more.classList.contains('ogl_hidden') ? 'Ver saque por vaga' : 'Esconder saque por vaga'; MessageManager.rowMenuOpen(actions, btnEl, rowMenu); }
             });
 
             const attackBtn = Util.addDom('a',
@@ -30717,13 +30789,19 @@ const CmdVersion =
 {
     LOG:
     [
-        { v:'2.0.19', date:'11/12/2026', changes:
+        { v:'2.0.20', date:'11/12/2026', changes:
         [
-            '🔒 Centros de investigação de formas de vida bloqueados (enquanto uma pesquisa corre nesse planeta) passam a aparecer marcados «bloqueado até HH:MM» e saem das recomendações de amortização até lá.',
-            '📈 O retorno (amortização) agora explica-se: quando o valor muda entre medições, mostra como era e como ficou, o que mudou e a hora da medição; e cada linha indica que o retorno depende da produção daquele planeta.',
-            '🏷️ Cartões sem selo de retorno deixam de ficar em silêncio: passam a mostrar o motivo («bloqueado até…», «raça filtrada» ou «a medir»).',
-            '🍞 Novo cartão «Comida e energia» na Central › Estado: uma linha por planeta com o stock de comida, o saldo de comida e a energia.',
-            '🚀 No envio de frota, o valor da capacidade passa a dizer «stock da origem», para não se confundir com o que é preciso no destino.',
+            '🧭 Menus da tabela de espionagem reorganizados: o «Limpar» e o menu «…» de cada linha são agora painéis opacos, com tudo numa só linha e sem cortes — e os cliques acertam mesmo no item (ver relatório, ver saque por vaga e marcar/tirar PNA funcionam a partir do menu).',
+            '🗑 «Apagar os pequenos» já permite escolher o saque mínimo dentro do próprio menu, sem sair da tabela.',
+            '⌨️ A tecla Escape passa também a fechar o painel de saque por vaga.',
+        ] },
+        { v:'1.0.72', date:'11/12/2026', changes:
+        [
+            '🗑 «Apagar os pequenos» VOLTA A FUNCIONAR — no menu «Limpar», carregar no item só mudava a etiqueta para «Escolhe primeiro o saque mínimo» e não aparecia escolha nenhuma em lado nenhum (teste ao vivo da 1.0.71): o mínimo escolhia-se num seletor da barra de filtros, longe do menu — e escolhê-lo lá reconstruía a tabela e fechava o menu, por isso o fluxo morria antes de começar. Agora a escolha aparece DENTRO do menu aberto: carregar no item abre, logo abaixo dele, o seletor do saque mínimo (os mesmos valores do filtro, mais «outro valor…»). Escolher um valor guarda-o (é o mesmo saque mínimo do filtro, e o seletor da barra fica sincronizado), actualiza a etiqueta do item e NÃO apaga nada — o apagar continua a precisar dos dois toques de sempre («Toca outra vez para apagar N (saque < X)»); fechar o menu ou carregar em Esc sem escolher também não apaga nada. E o Esc passa a fechar também o painel «Ver saque por vaga» quando está aberto (antes só fechava pela entrada do menu «…»). As outras limpezas (antigos, em ataque, tudo) e as entradas dos menus ficam exactamente iguais.',
+        ] },
+        { v:'1.0.71', date:'11/12/2026', changes:
+        [
+            '🗂 Menus da tabela de espionagem REFEITOS — o «…» de cada linha e o menu «Limpar». Ao vivo (11.12, na 2.0.18) os itens NÃO recebiam os cliques: o clique atravessava o menu aberto e caía na linha por baixo — carregar em «Ver relatório» abria o envio de ataque da linha! —, o hover não respondia, «Marcar PNA» fechava sem efeito, o «Limpar» via-se translúcido e cortado (a primeira linha tapada, «Apagar os pequenos» partido a meio da palavra) e o Esc não o fechava. Causa: os menus viviam dentro das células da tabela, no contexto de corte e de cliques das linhas (a 1.0.67 já os punha visíveis, mas dentro da célula). Agora os dois menus abrem numa camada de topo, filha directa da página, com cliques próprios: o clique é do menu, nunca da linha. Painéis opacos nas cores da aliança, largura à medida do item mais comprido (sem cortes a meio da palavra; nomes muito compridos levam reticências com o texto completo na dica), itens numa só linha com resposta ao hover, e Esc + clique-fora fecham os dois. As entradas e as acções são exactamente as mesmas.',
         ] },
         { v:'1.0.70', date:'11/12/2026', changes:
         [
