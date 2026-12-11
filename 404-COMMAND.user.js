@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.20
+// @version         2.0.21
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND: PNA, cartões compactos, setas exteriores e atalhos de frota corrigidos · 1.0.44 (simplificação do painel de espionagem + lembrete «por reciclar» do simulador; 1.0.43 intacta)
@@ -9359,7 +9359,18 @@ class FleetManager extends Manager
         //const maxResources = this.ogl.db.options.expeditionValue || base * (1 + (cumul[14205] + cumul[14211])) * (1 + cumul[14218]);
 
         //const maxResources = this.ogl.db.options.expeditionValue || (this.ogl.account.class == 3 ? treshold.max * 3 * this.ogl.server.economySpeed : treshold.max * 2) * (1 + LFbonus / 100);
-        const amount = Math.max(this.ogl.db.options.expeditionValue ? 0 : Math.ceil(expeditionData.threshold.base / factor[shipID]), this.shipsForResources(shipID, expeditionData.max));
+        let amount = Math.max(this.ogl.db.options.expeditionValue ? 0 : Math.ceil(expeditionData.threshold.base / factor[shipID]), this.shipsForResources(shipID, expeditionData.max));
+
+        // 404 1.0.73 · CORRECÇÃO (Ricardo, 11.12.2026: «o L não fixa as naves
+        // grandes»): a quantidade calculada não era limitada às naves que o
+        // planeta TEM — com amount acima do existente, o selectShip do laço
+        // abaixo pedia naves que não há e a selecção não fixava. A falta
+        // (missingMain) mede-se ANTES do corte, com a fórmula de sempre, e é
+        // ela que o bloco expeditionFillSmall usa mais abaixo; depois amount
+        // fica limitado ao que existe no planeta.
+        const onPlanetMain = fleetDispatcher.shipsOnPlanet.find(s => s.id == shipID)?.number || 0;
+        const missingMain = Math.max(0, amount - onPlanetMain);
+        amount = Math.min(amount, onPlanetMain);
 
         let fillerID = 0;
 
@@ -9384,7 +9395,7 @@ class FleetManager extends Manager
                 const other = shipID == 203 ? 202 : 203;
                 const onPl = id => fleetDispatcher.shipsOnPlanet.find(s => s.id == id)?.number || 0;
                 const capOf = id => fleetDispatcher.fleetHelper?.shipsData?.[id]?.baseCargoCapacity || this.ogl.db.shipsCapacity?.[id] || (id == 203 ? 25000 : 5000);
-                const missing = Math.max(0, amount - onPl(shipID));
+                const missing = missingMain; // 404 1.0.73: a falta medida ANTES do corte de amount ao existente no planeta (junto ao cálculo de amount) — recomputar aqui, com o amount já cortado, daria sempre ≤ 0 e o completar nunca aconteceria
                 if(missing > 0 && onPl(other) > 0)
                 {
                     const add = Math.min(onPl(other), Math.ceil(missing * capOf(shipID) / capOf(other)));
@@ -30509,6 +30520,29 @@ const CmdSettingsSync =
         catch(error) { console.warn('404 definições', error); }
         this.writeSnap(ogl);
         setInterval(() => { try { if(JSON.stringify(ogl.db.options) !== this._snapJson) this.writeSnap(ogl); } catch(e) {} }, 60000);
+        // 404 1.0.73 · CORRECÇÃO (diagnóstico ao vivo 11.12.2026 — o «Passar
+        // ao planeta/lua seguinte» perdia o visto): o instantâneo só era
+        // reescrito no intervalo de 60 s, por isso uma definição acabada de
+        // mudar e gravada (save) era ESMAGADA pelo instantâneo antigo no
+        // carregamento seguinte — o merge aplica o valor guardado a
+        // qualquer chave ainda no valor por omissão, e o expeditionRedirect
+        // tem por omissão true: um instantâneo com false ganhava sempre ao
+        // visto acabado de pôr, mal a página mudava (é o que um lançamento
+        // de expedição faz). Agora CADA save refresca o instantâneo na
+        // hora: o save original corre primeiro, intacto e com o seu valor
+        // de retorno, e o writeSnap vem a seguir, protegido. O intervalo
+        // de 60 s fica como rede de segurança. Merge e applySaved intactos.
+        if(!ogl._cmdSaveHooked && typeof ogl.save === 'function')
+        {
+            ogl._cmdSaveHooked = true;
+            const origSave = ogl.save.bind(ogl);
+            ogl.save = (...args) =>
+            {
+                const r = origSave(...args);
+                try { this.writeSnap(ogl); } catch(e) {}
+                return r;
+            };
+        }
     },
     restoredInfo(ogl)
     {
@@ -30789,11 +30823,14 @@ const CmdVersion =
 {
     LOG:
     [
-        { v:'2.0.20', date:'11/12/2026', changes:
+        { v:'2.0.21', date:'11/12/2026', changes:
         [
-            '🧭 Menus da tabela de espionagem reorganizados: o «Limpar» e o menu «…» de cada linha são agora painéis opacos, com tudo numa só linha e sem cortes — e os cliques acertam mesmo no item (ver relatório, ver saque por vaga e marcar/tirar PNA funcionam a partir do menu).',
-            '🗑 «Apagar os pequenos» já permite escolher o saque mínimo dentro do próprio menu, sem sair da tabela.',
-            '⌨️ A tecla Escape passa também a fechar o painel de saque por vaga.',
+            '✅ As definições deixam de perder o visto: o instantâneo das definições passa a gravar a cada alteração, por isso opções como «Passar ao planeta/lua seguinte» já não se desmarcam sozinhas depois de lançar uma expedição.',
+            '🚀 O atalho L das expedições passa a fixar os cargueiros grandes pelo número que existe no planeta/lua — e quando não chegam, completa com cargueiros pequenos.',
+        ] },
+        { v:'1.0.73', date:'11/12/2026', changes:
+        [
+            '🚀 Expedições — DUAS CORRECÇÕES. (1) O «Passar ao planeta/lua seguinte» perdia o visto: punhas o visto, lançavas uma expedição e no carregamento seguinte ele tinha desaparecido (diagnóstico ao vivo de hoje). Causa: as definições guardadas entre versões vivem num «instantâneo» que só era reescrito de 60 em 60 segundos — uma definição acabada de mudar era esmagada pelo instantâneo antigo no arranque seguinte, porque a reposição aplica o valor guardado a qualquer definição ainda no valor por omissão (e o por omissão desta é «ligado»: um instantâneo com «desligado» ganhava sempre). Agora o instantâneo é refrescado a CADA gravação das definições — o visto que pões fica, e o mesmo passa a valer para qualquer outra definição. (2) O L não fixava as naves grandes: a quantidade de cargueiros calculada para a expedição podia ser maior do que as naves que o planeta tem, e a selecção pedia naves que não existem — não fixava. Agora a quantidade fica limitada às naves presentes no planeta; o «completar com cargueiros pequenos» (quando está ligado) continua a medir a falta pelo valor original, exactamente como antes. Todo o resto das expedições fica igual.',
         ] },
         { v:'1.0.72', date:'11/12/2026', changes:
         [
