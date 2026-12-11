@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.17
+// @version         2.0.18
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND: PNA, cartões compactos, setas exteriores e atalhos de frota corrigidos · 1.0.44 (simplificação do painel de espionagem + lembrete «por reciclar» do simulador; 1.0.43 intacta)
@@ -15935,6 +15935,95 @@ class MessageManager extends Manager
 
             // 404 1.0.44 · o «…» passa a ser um menu (antes abria logo o detalhe das vagas):
             // ficam lá o detalhe e o envio para o PTRE; à vista ficam só espiar/atacar/simular/apagar
+            // 404 1.0.67 · o menu «…» era criado mas NÃO SE VIA (ao vivo, 2.0.17):
+            // a folha base dá a CADA célula da linha (.ogl_spyLine>div>*)
+            // height:24px + overflow:hidden + position:relative, e esta célula
+            // das acções é o pai do menu — o menu, absoluto a começar 4 px
+            // abaixo dos 100% da célula (ou 4 px acima, virado), fica 100%
+            // FORA da caixa de corte do próprio pai: criado no DOM,
+            // display:block ao clique, e zero píxeis pintados (z-index:1000
+            // não vence um corte de overflow). Disciplina da 1.0.60: abrir na
+            // colocação de sempre, VERIFICAR que o menu se vê mesmo (ligado,
+            // sem antepassados escondidos, tamanho são, dentro do ecrã e com
+            // área a sério depois dos cortes dos antepassados) e, se falhar,
+            // saltar para position:fixed preso ao ecrã — visível por
+            // construção. O Esc passa a fechar (antes não havia handler).
+            if(!MessageManager.cmdRowMenuPlace)
+            {
+                MessageManager.cmdRowMenuPlace = true;
+                MessageManager.rowMenuVisible = menu =>
+                {
+                    try
+                    {
+                        if(!menu || menu.isConnected === false) return false;
+                        let node = menu;
+                        while(node)
+                        {
+                            const cs = (typeof getComputedStyle === 'function') ? getComputedStyle(node) : null;
+                            if(cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse')) return false;
+                            node = node.parentElement;
+                        }
+                        const r = menu.getBoundingClientRect();
+                        if(!r || r.width < 100 || r.height < 24) return false;
+                        let x0 = Math.max(r.left, 0), y0 = Math.max(r.top, 0);
+                        let x1 = Math.min(r.right, window.innerWidth || 0), y1 = Math.min(r.bottom, window.innerHeight || 0);
+                        if(x1 - x0 < 100 || y1 - y0 < 24) return false;
+                        // cortes dos antepassados: com position:absolute,
+                        // qualquer antepassado com overflow != visible corta o
+                        // menu à sua caixa; com position:fixed o overflow NÃO
+                        // corta (só um antepassado com transform/filter o
+                        // conteria e cortaria).
+                        const fixed = (typeof getComputedStyle === 'function') && getComputedStyle(menu).position === 'fixed';
+                        node = menu.parentElement;
+                        while(node)
+                        {
+                            const cs = (typeof getComputedStyle === 'function') ? getComputedStyle(node) : null;
+                            if(cs)
+                            {
+                                const contains = fixed
+                                    ? ((cs.transform && cs.transform !== 'none') || (cs.filter && cs.filter !== 'none'))
+                                    : (cs.overflowX !== 'visible' || cs.overflowY !== 'visible');
+                                if(contains)
+                                {
+                                    const a = node.getBoundingClientRect();
+                                    x0 = Math.max(x0, a.left); y0 = Math.max(y0, a.top);
+                                    x1 = Math.min(x1, a.right); y1 = Math.min(y1, a.bottom);
+                                    if(x1 - x0 < 100 || y1 - y0 < 24) return false;
+                                }
+                            }
+                            node = node.parentElement;
+                        }
+                        return true;
+                    }
+                    catch(error) { return false; }
+                };
+                MessageManager.rowMenuOpen = (wrap, btn, menu) =>
+                {
+                    // colocação primária: a de sempre, absoluta junto ao botão
+                    menu.style.position = 'absolute';
+                    menu.style.left = 'auto';
+                    menu.style.right = '0';
+                    const r = wrap.getBoundingClientRect();
+                    const flip = r.bottom + 170 > window.innerHeight;
+                    menu.style.top = flip ? 'auto' : 'calc(100% + 4px)';
+                    menu.style.bottom = flip ? 'calc(100% + 4px)' : 'auto';
+                    menu.style.display = 'block';
+                    if(MessageManager.rowMenuVisible(menu)) return;
+                    // plano B: fixed preso ao ecrã — por baixo do botão se
+                    // couber, senão por cima; encostado à direita do botão e
+                    // sempre dentro do ecrã. Visível por construção.
+                    const b = btn.getBoundingClientRect();
+                    const mw = menu.offsetWidth || 230, mh = menu.offsetHeight || 150;
+                    const top = (b.bottom + 4 + mh <= window.innerHeight) ? b.bottom + 4 : Math.max(8, b.top - 4 - mh);
+                    const left = Math.min(Math.max(8, b.right - mw), Math.max(8, window.innerWidth - mw - 8));
+                    menu.style.position = 'fixed';
+                    menu.style.top = top + 'px';
+                    menu.style.bottom = 'auto';
+                    menu.style.right = 'auto';
+                    menu.style.left = left + 'px';
+                };
+                document.addEventListener('keydown', ev => { if(ev.key === 'Escape') document.querySelectorAll('.ogl_rowMenu').forEach(m => m.style.display = 'none'); });
+            }
             actions.style.position = 'relative';
             actions.classList.add('ogl_rowMenuWrap');
             const rowMenu = Util.addDom('div', { parent:actions });
@@ -15961,7 +16050,7 @@ class MessageManager extends Manager
                 title:'Mais ações',
                 parent:actions,
                 child:'more_horiz',
-                onclick:ev => { ev.stopPropagation(); const open = rowMenu.style.display !== 'none'; document.querySelectorAll('.ogl_rowMenu').forEach(m => m.style.display = 'none'); if(!open) { if(wavesItem) wavesItem.textContent = more.classList.contains('ogl_hidden') ? 'Ver saque por vaga' : 'Esconder saque por vaga'; const r = actions.getBoundingClientRect(); const flip = r.bottom + 160 > window.innerHeight; rowMenu.style.top = flip ? 'auto' : 'calc(100% + 4px)'; rowMenu.style.bottom = flip ? 'calc(100% + 4px)' : 'auto'; rowMenu.style.display = 'block'; } }
+                onclick:(ev, btnEl) => { ev.stopPropagation(); const open = rowMenu.style.display !== 'none'; document.querySelectorAll('.ogl_rowMenu').forEach(m => m.style.display = 'none'); if(!open) { if(wavesItem) wavesItem.textContent = more.classList.contains('ogl_hidden') ? 'Ver saque por vaga' : 'Esconder saque por vaga'; MessageManager.rowMenuOpen(actions, btnEl, rowMenu); } }
             });
 
             const attackBtn = Util.addDom('a',
@@ -30496,9 +30585,13 @@ const CmdVersion =
 {
     LOG:
     [
-        { v:'2.0.17', date:'11/12/2026', changes:
+        { v:'2.0.18', date:'11/12/2026', changes:
         [
-            '🛑 SEGURANÇA — saíram os envios automáticos herdados do OGLight: a espionagem em lote («Re-espiar 10» e afins) enviava as sondas sozinha, pela API do jogo; agora cada espiar ou atacar abre o Envio de Frota do próprio jogo já preenchido, e quem carrega em Enviar és tu — o 404 já não envia nada sozinho. Saíram também os atalhos que clicavam por ti (recolher a primeira/última frota, descobertas na Galáxia) e a limpeza automática de relatórios (a limpeza manual continua). O painel de saque por vagas ficou direito: grelha alinhada, cada célula abre o envio já preenchido com essa quantidade, e as vagas também estão no menu «…» da tabela de espionagem («Ver saque por vaga»). E as mensagens de expedição já não mostram o selo «= MSU»: o MSU das expedições conta só na Central, no Resumo do dia e nas estatísticas.',
+            '🔧 O menu «…» da tabela de espionagem agora ABRE MESMO: antes, ao clicar, o menu era criado mas ficava invisível — um estilo da própria linha cortava-o a zero píxeis. Agora abre visível junto ao botão, com «Ver relatório», «Marcar PNA» e «Ver saque por vaga», e fecha com a tecla Esc ou com um clique fora.',
+        ] },
+        { v:'1.0.67', date:'11/12/2026', changes:
+        [
+            '🔧 O menu «…» da tabela de espionagem VOLTOU A VER-SE: ao clicar, o menu era criado mas ficava todo cortado pela própria célula das acções (a folha de estilos dá a cada célula da linha 24 px de altura com overflow escondido, e o menu — posicionado a começar abaixo dessa caixinha — caía 100% fora dela; o z-index não vence um corte destes). Agora o menu abre junto ao botão como antes e, logo a seguir, o 404 verifica que ele se vê mesmo no ecrã; se a verificação falhar, o menu salta para uma posição fixa presa ao ecrã, visível por construção. Fecha com Esc, com um clique fora ou ao escolher uma entrada — e só há um menu aberto de cada vez. As entradas são as mesmas de sempre: «Ver relatório», a marcação PNA e «Ver saque por vaga».',
         ] },
         { v:'1.0.66', date:'11/12/2026', changes:
         [
