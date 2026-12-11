@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.18
+// @version         2.0.19
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND: PNA, cartões compactos, setas exteriores e atalhos de frota corrigidos · 1.0.44 (simplificação do painel de espionagem + lembrete «por reciclar» do simulador; 1.0.43 intacta)
@@ -7934,6 +7934,16 @@ class FleetManager extends Manager
         }
     }
 
+    // 404 1.0.70 · REMOVIDO (decisão do Ricardo, 11.12.2026): a «falta no destino»
+    // e o aviso de corpo trocado (planeta/lua) do envio de frota, que existiam
+    // desde a 1.0.68, saem por completo — cálculo, desenho (barra do passo I e
+    // linha do passo II) e pontos de chamada. A linha nunca apareceu em dois
+    // testes ao vivo (1.0.68 e 1.0.69): os planos eram lidos da lista
+    // «📌 A FAZER» da Central, que estava vazia, e não da Todolist do corpo de
+    // destino. Em vez de uma terceira tentativa, o Ricardo decidiu não incluir
+    // a funcionalidade. Fica só o rótulo honesto da 1.0.68 na barra de
+    // capacidade: «stock da origem» (ver o refresh, mais abaixo).
+
     overwrite()
     {
         this.overwrited = true;
@@ -8068,7 +8078,11 @@ class FleetManager extends Manager
             this.capacityWrapper.style.setProperty('--currentCapacityPercent', Math.min(94, percentCapacity)+'%');
 
             this.capacityWrapper.setAttribute('data-percentResources', Math.min(100, percentResources));
-            this.capacityWrapper.setAttribute('data-rawCargo', `${Util.formatNumber(fleetDispatcher.getCargoCapacity())} / ${Util.formatNumber(this.totalCapacity)} - (req. ${Util.formatNumber(totalResources)})`);
+            // 404 1.0.70 · a barra de capacidade mostra o rótulo honesto da 1.0.68:
+            // «stock da origem» (o antigo «req.» lia-se como quantidade necessária).
+            // A «falta no destino» e o aviso que a 1.0.68–1.0.69 desenhavam a
+            // partir daqui foram removidos — ver a nota junto ao overwrite().
+            this.capacityWrapper.setAttribute('data-rawCargo', `${Util.formatNumber(fleetDispatcher.getCargoCapacity())} / ${Util.formatNumber(this.totalCapacity)} - (stock da origem: ${Util.formatNumber(totalResources)})`);
             this.capacityBar.setAttribute('max', 100);
             this.capacityBar.setAttribute('value', percentCapacity);
 
@@ -11403,8 +11417,72 @@ class AccountManager extends Manager
                 o.queueType = type;
                 o.busyUntil = type == 'baseResearch' ? researchEnd : (o.coords == 'todos' || type == 'ship') ? 0 : endOf(this.ogl.db.myPlanets[o.planetID]?.upgrades?.[type]);
             });
+            // 404 1.0.68 · regra do jogo observada ao vivo (11.12.2026): o centro de pesquisa de forma
+            // de vida de um planeta (11103 Humanos / 12103 Rock'tal / 13103 Mechas / 14103 Kaelesh)
+            // NÃO pode subir enquanto houver uma pesquisa de forma de vida a correr NESSE planeta —
+            // o «Melhorar» do jogo fica desativado e o jogo só diz «Desconhecido». A opção passa a
+            // trazer centreBlockedUntil; as recomendações excluem-na até lá (fila livre e espera da
+            // Amortização, Notas, top da Central, «Melhor retorno», barra do CmdBest) e os
+            // painéis rotulam o bloqueio.
+            // 404 1.0.69 · UMA só definição da hora: o fim da FILA de pesquisa LF do planeta
+            // (a correr + em espera — a em espera começa logo a seguir e mantém o centro
+            // bloqueado). As leituras da fila não são iguais: a página da pesquisa grava a
+            // fila toda, mas o productionqueue (que corre sozinho) grava só a pesquisa em
+            // curso e apaga as em espera — na 1.0.68 a hora mudava com a última leitura
+            // (cartão: fim da fila; Amortização: fim da pesquisa em curso). Por isso o maior
+            // fim de fila observado guarda-se em db.centreBlock e nunca desce enquanto a
+            // fila desse planeta tiver itens vivos; fila lida vazia limpa a memória.
+            const CENTRE_IDS = [11103, 12103, 13103, 14103];
+            const centreMem = this.ogl.db.centreBlock = this.ogl.db.centreBlock || {};
+            options.forEach(o =>
+            {
+                if(!CENTRE_IDS.includes(+o.techID) || o.coords == 'todos') return;
+                const list = this.ogl.db.myPlanets[o.planetID]?.upgrades?.lfResearch;
+                const alive = (Array.isArray(list) ? list : Object.values(list || {})).some(u => u && u.end > nowQ);
+                if(!alive) { delete centreMem[o.planetID]; return; }
+                let lfEnd = endOf(list);
+                if((centreMem[o.planetID] || 0) > lfEnd) lfEnd = centreMem[o.planetID];
+                else centreMem[o.planetID] = lfEnd;
+                if(lfEnd > nowQ) o.centreBlockedUntil = lfEnd;
+            });
+            Object.keys(centreMem).forEach(k => { if(!(centreMem[k] > nowQ)) delete centreMem[k]; });
         }
         catch(error) { console.warn('OGL upgrade queues', error); }
+
+        // 404 1.0.68 · o retorno muda entre leituras porque a base (a produção actual do planeta)
+        // muda — itens que acabam, rastejadores, filas a andar. Guardamos a última medição material
+        // de cada item (planeta + tecnologia + nível) em db.amortMeas e, quando o retorno muda
+        // >5% e ≥1 dia face à medição guardada, a opção traz a explicação (measNote/measWhy) em vez
+        // de trocar de lugar em silêncio. A nota persiste enquanto o valor novo se mantiver: a
+        // medição anterior fica em prev e só é substituída na próxima mudança material.
+        try
+        {
+            const store = this.ogl.db.amortMeas = this.ogl.db.amortMeas || {};
+            const fdN = d => !isFinite(d) ? '∞' : d < 10 ? `${d.toFixed(1).replace('.', ',')} d` : `${Math.round(d)} d`;
+            const hmT = t => new Date(t).toLocaleTimeString('pt-PT', { hour:'2-digit', minute:'2-digit' });
+            const moved = (a, b) => b > 0 && Math.abs(a - b) >= 1 && Math.abs(a - b) / b > 0.05;
+            const explain = (o, from) =>
+            {
+                const why = [];
+                if(from.gain > 0 && Math.abs(o.gainMSUPerDay - from.gain) / from.gain > 0.01) why.push(`ganho ${Util.formatNumber(Math.round(from.gain))} → ${Util.formatNumber(Math.round(o.gainMSUPerDay))} MSU/dia`);
+                if(from.cost > 0 && Math.abs(o.costMSU - from.cost) / from.cost > 0.01) why.push(`custo ${Util.formatNumber(Math.round(from.cost))} → ${Util.formatNumber(Math.round(o.costMSU))} MSU`);
+                o.measNote = `retorno mudou: ${fdN(from.days)} → ${fdN(o.days)}`;
+                o.measWhy = `Na medição das ${hmT(from.at)} o retorno era ${fdN(from.days)}; agora é ${fdN(o.days)}${why.length ? ' — mudou: ' + why.join(' · ') : ' — a base de produção deste planeta foi recalculada'}.`;
+            };
+            options.forEach(o =>
+            {
+                if(!isFinite(o.days) || o.coords == 'todos' || !o.planetID || !o.techID) return;
+                const key = `${o.planetID}|${o.techID}|${o.level}`;
+                const s = store[key];
+                const cur = { days:o.days, gain:o.gainMSUPerDay, cost:o.costMSU, at:Date.now() };
+                if(!s) { store[key] = { ...cur, prev:null }; return; }
+                if(moved(cur.days, s.days)) { explain(o, s); store[key] = { ...cur, prev:{ days:s.days, gain:s.gain, cost:s.cost, at:s.at } }; return; }
+                if(s.prev && moved(s.days, s.prev.days)) explain(o, s.prev);
+            });
+            const keys = Object.keys(store);
+            if(keys.length > 600) keys.sort((a, b) => (store[a].at || 0) - (store[b].at || 0)).slice(0, keys.length - 600).forEach(k => delete store[k]);
+        }
+        catch(error) { console.warn('404 amortMeas', error); }
 
         options.sort((a, b) => a.days - b.days || b.gainMSUPerDay - a.gainMSUPerDay || a.costMSU - b.costMSU); // 1.0.24: desempate determinístico (era só dias — em empate ficava a ordem de geração)
         this.upgradeCache = { time:Date.now(), options:options };
@@ -12161,7 +12239,7 @@ class AccountManager extends Manager
         const totalH = sum('total'), baseH = sum('base');
         const prodDayMSU = Util.getMSURaw(totalH.metal, totalH.crystal, totalH.deut, ratio) * 24; // 1.0.18: sem ceil no valor horário
         const stockAll = bodies.reduce((t, b) => { t.metal += b.stock.metal; t.crystal += b.stock.crystal; t.deut += b.stock.deut; return t; }, { metal:0, crystal:0, deut:0 });
-        const best = options.find(o => !o.busyUntil) || options[0];
+        const best = options.find(o => !o.busyUntil && !(o.centreBlockedUntil > Date.now())) || options.find(o => !(o.centreBlockedUntil > Date.now())) || options[0]; // 1.0.69: centro LF bloqueado nunca é o «Melhor retorno» (na 1.0.68 o busyUntil dele é o da fila de edifícios LF — normalmente 0 — e passava)
 
         const container = Util.addDom('div', { class:'ogl_accountSummary' });
         container.appendChild(this.addTabs('amort'));
@@ -12720,8 +12798,8 @@ class AccountManager extends Manager
             const sameTech = (o, w) => o.techID == w.id && (w.type == 'baseResearch' ? (o.techID == 122 || o.techID == 124) : String(o.planetID) == String(w.planetID));
             options.forEach(o => { o.inProgress = working.find(w => sameTech(o, w)) || null; });
             const awaitList = options.filter(o => o.awaiting); // 404 5.4.3.103: edifícios T3 ainda sem medição
-            const freeList = options.filter(o => !o.busyUntil && !o.awaiting);
-            const waitList = options.filter(o => o.busyUntil && !o.awaiting);
+            const freeList = options.filter(o => !o.busyUntil && !o.awaiting && !(o.centreBlockedUntil > nowQ)); // 1.0.68: centro LF bloqueado não é recomendável
+            const waitList = options.filter(o => o.busyUntil && !o.awaiting && !(o.centreBlockedUntil > nowQ)); // 1.0.69: centro LF bloqueado fora também da espera — a lista ordena por retorno e lá dentro lia-se como sugestão (a secção «A seguir» deriva desta lista); o bloqueio vê-se no planeta, com a hora unificada
 
             const typeOf = o => (o.techID == 122 || o.techID == 124) ? ['Investigação', 'dk_tR'] : o.isLfResearch ? ['Invest. LF', 'dk_tLR'] : o.isLf ? ['Edifício LF', 'dk_tLB'] : o.techID == 217 ? ['Rastejadores', 'dk_tC'] : ['Mina', 'dk_tM'];
             const when = t => { const d = new Date(t); return `${d.toLocaleDateString('pt-PT', { day:'2-digit', month:'2-digit' })} ${d.toLocaleTimeString('pt-PT', { hour:'2-digit', minute:'2-digit' })}`; };
@@ -12859,7 +12937,7 @@ class AccountManager extends Manager
                 const speedCls = o.days <= 7 ? '' : o.days <= 30 ? ' dk_mid' : ' dk_slow';
                 const w = Math.max(4, Math.min(100, 100 * Math.log1p(o.days) / Math.log1p(maxDays)));
                 const busy = o.busyUntil ? (o.inProgress ? `⏳ depois do nv ${o.inProgress.lvl} em curso (${when(o.inProgress.end)})` : `⏳ fila ocupada até ${when(o.busyUntil)}`) : '';
-                const flags = [o.supportNote ? `ℹ ${o.supportNote}` : '', o.buildDays >= 0.04 ? `⏱ inclui ${fd(o.buildDays)} de ${o.isLfResearch || o.techID > 100 && o.techID < 200 ? 'pesquisa' : 'construção'}` : '', o.energyFix ? `⚡ inclui ${o.energyFix}` : '', o.energyShort ? '⚡ falta energia' : '', busy].filter(Boolean).join(' · ');
+                const flags = [o.supportNote ? `ℹ ${o.supportNote}` : '', o.buildDays >= 0.04 ? `⏱ inclui ${fd(o.buildDays)} de ${o.isLfResearch || o.techID > 100 && o.techID < 200 ? 'pesquisa' : 'construção'}` : '', o.energyFix ? `⚡ inclui ${o.energyFix}` : '', o.energyShort ? '⚡ falta energia' : '', o.centreBlockedUntil > nowQ ? `🔒 bloqueado até ${when(o.centreBlockedUntil)}` : '', o.measNote ? `↺ ${o.measNote}` : '', busy].filter(Boolean).join(' · ');
                 const row = Util.addDom('div', { class:`dk_row${waiting ? ' dk_wait' : ''}`, parent:parent });
                 row.style.animationDelay = `${Math.min(i, 15) * 25}ms`;
                 row.innerHTML = `<div class="dk_rank">${i + 1}</div>
@@ -12868,7 +12946,7 @@ class AccountManager extends Manager
                     <div class="dk_num">${f(o.costMSU)}<small>MSU</small></div>
                     <div class="dk_num" style="color:var(--nx-good)">+${f(o.gainMSUPerDay)}<small>MSU/dia</small></div>
                     <div class="dk_pay"><b>${o.awaiting ? '⏳ a medir' : fd(o.days)}</b><div class="dk_bar${speedCls}"><i style="width:${o.awaiting ? 0 : w}%"></i></div>${flags ? `<div class="dk_flags">${flags}</div>` : ''}</div>`;
-                row.title = `Custo: ${fn(o.cost.metal)} metal · ${fn(o.cost.crystal)} cristal · ${fn(o.cost.deut)} deutério\nGanho: +${fn(o.gainMSUPerDay)} MSU/dia${o.buildDays ? `\nRetorno = ${fd(o.buildDays)} a fazer + ${fd(o.payDays)} a pagar-se` : ''}`;
+                row.title = `Custo: ${fn(o.cost.metal)} metal · ${fn(o.cost.crystal)} cristal · ${fn(o.cost.deut)} deutério\nGanho: +${fn(o.gainMSUPerDay)} MSU/dia${o.buildDays ? `\nRetorno = ${fd(o.buildDays)} a fazer + ${fd(o.payDays)} a pagar-se` : ''}${o.centreBlockedUntil > nowQ ? `\n🔒 Bloqueado até ${when(o.centreBlockedUntil)}: o centro de pesquisa de forma de vida não sobe enquanto houver uma pesquisa de forma de vida a correr neste planeta (regra do jogo).` : ''}${o.measWhy ? `\n↺ ${o.measWhy}` : ''}\nO retorno depende da produção actual deste planeta — o mesmo item tem outro retorno noutros planetas.`;
                 const acts = Util.addDom('div', { class:'dk_acts', parent:row });
                 Util.addDom('a', { class:'dk_btn', parent:acts, href:openHref(o), child:'Abrir' });
                 if(o.coords != 'todos') Util.addDom('div', { class:`dk_btn${inTodo(o) ? ' dk_on' : ''}`, parent:acts, child:inTodo(o) ? '✓' : '＋', title:'Pôr na lista "A fazer" (com os envios calculados)', onclick:() => toggleTodo(o) });
@@ -26403,12 +26481,45 @@ const CmdCheck =
         });
         return Object.keys(out).length ? out : null;
     },
+    // 404 1.0.68 · comida de um planeta, lida SEM adivinhar posições na barra: o stock vem do
+    // elemento #resources_food (dataset.raw) — identificado pelo ID, nunca pela ordem (foi a
+    // leitura posicional que trocou comida por população na sessão de 11.12: são elementos
+    // diferentes, #resources_food vs #resources_population). O saldo vem da tooltip DESSE
+    // elemento (ou da resourcesBar.resources.food.tooltip na página viva), lida pelos rótulos
+    // do próprio jogo — «Sobreprodução» (produção − consumo) e «Consumo»; sem rótulos legíveis
+    // devolve null nos campos que não leu, e a vista do Estado mostra «—» em vez de inventar.
+    parseFood(doc, live)
+    {
+        try
+        {
+            let stock = null, bal = null, cons = null;
+            const el = doc.querySelector('#resources_food');
+            if(el && el.dataset && el.dataset.raw !== undefined && el.dataset.raw !== '') { const v = parseFloat(el.dataset.raw); if(isFinite(v)) stock = v; }
+            let tip = '';
+            if(live) { try { tip = String(unsafeWindow.resourcesBar?.resources?.food?.tooltip || ''); } catch(e) {} }
+            if(!tip && el) { let n = el; for(let i = 0; i < 4 && n && !tip; i++) { tip = (n.getAttribute && (n.getAttribute('data-tooltip-title') || n.getAttribute('title'))) || ''; n = n.parentElement; } }
+            if(tip)
+            {
+                const txt = tip.replace(/<[^>]+>/g, ' ').replace(/&[^;]+;/g, ' ');
+                const num = s => { if(s === null || s === undefined) return null; let v = String(s).replace(/\s/g, ''); const neg = /^[−-]/.test(v); v = v.replace(/^[−-]/, '').replace(/\./g, '').replace(',', '.'); const n = parseFloat(v); return isFinite(n) ? (neg ? -n : n) : null; };
+                const mS = txt.match(/Sobreprodu\S*\s*:?\s*([−-]?\s*[\d.,]+)/i);
+                const mC = txt.match(/Consumo\s*:?\s*([−-]?\s*[\d.,]+)/i);
+                if(mS) bal = num(mS[1]);
+                if(mC) cons = num(mC[1]);
+            }
+            if(stock === null && bal === null) return null;
+            return { stock, bal, cons, t:Date.now() };
+        }
+        catch(e) { return null; }
+    },
     record(ogl, id, doc)
     {
         const r = this.parse(doc);
-        if(!r || !id) return;
+        const fd = this.parseFood(doc, doc === document); // 1.0.68: mesma leitura de sempre, mais a comida
+        if((!r && !fd) || !id) return;
         const d = this.load(ogl);
-        d.pl[id] = { ...r, t:Date.now() };
+        if(r) d.pl[id] = { ...r, t:Date.now() };
+        if(fd) { d.food = d.food || {}; d.food[id] = fd; }
         this.save(ogl, d);
     },
     async scanAll(ogl, btn)
@@ -26628,6 +26739,7 @@ const CmdCheck =
             </div>
             ${this.expCard(ogl)}
             <div class="card"><h4>🧬 Pesquisas de forma de vida <i>por planeta</i></h4>${rows}</div>
+            ${this.foodCard(ogl)}
             <div class="card"><h4>🔭 Astrofísica ${a.next} <i>${a.eta ? `prevista ~${new Date(a.eta).toLocaleDateString('pt-PT', { day:'2-digit', month:'2-digit' })} (${Math.ceil(a.days)} dias)` : 'sem dados de ganhos'}</i></h4>
                 <div class="grid">${['Metal', 'Cristal', 'Deutério'].map((n, i) => `<div><small>${n}</small><b>${f(a.have[i])}</b> / ${f(a.cost[i])}<div class="bar"><i style="width:${pct[i]}%"></i></div><small>${a.miss[i] > 0 ? `faltam ${f(a.miss[i])}` : '✅ chega'}</small></div>`).join('')}</div>
                 ${this.astroPlan(ogl, a)}
@@ -26671,6 +26783,26 @@ const CmdCheck =
             ${lines.join('') || '<div class="it l1"><i class="dot"></i><span>Não sobra metal para trocar.</span></div>'}
             ${rest > 1e6 ? `<div class="it l1"><i class="dot"></i><span>Depois das trocas ainda faltam ~<b>${f(rest)} MSU</b> (${leftD > 0 ? `${f(leftD)} deut.` : ''}${leftD > 0 && leftC > 0 ? ' + ' : ''}${leftC > 0 ? `${f(leftC)} cristal` : ''}) — vêm das exploras/ataques.</span></div>` : '<div class="it ok"><i class="dot" style="background:#34d399"></i><span>Com estas trocas chega para a Astrofísica.</span></div>'}
             ${target ? `<div class="it l0"><i class="dot"></i><span>Antes de cada troca, leva o metal para esse planeta; no fim junta tudo no <b>${target.n}</b> (maior armazém de cristal) e arranca lá, com o Tecnocrata ativo.</span></div>` : ''}</div>`;
+    },
+    // 404 1.0.68 · uma linha por planeta: stock de comida, saldo de comida/h, saldo de energia.
+    // Fontes (sempre pela CHAVE do recurso, nunca pela posição na barra): stock e energia de
+    // db.myPlanets — gravados de resourcesBar.resources.food.amount / .energy.amount no
+    // planeta actual e dos recursos da Vista do Império nos outros; o saldo de comida vem de
+    // parseFood (tooltip do #resources_food). Sem fonte legível → «—», nunca um número errado.
+    foodCard(ogl)
+    {
+        const d = this.load(ogl);
+        const rows = this.planets(ogl).map(p =>
+        {
+            const fd = d.food?.[p.id];
+            const stock = (typeof p.food === 'number') ? p.food : (fd && typeof fd.stock === 'number' ? fd.stock : null);
+            const bal = fd && typeof fd.bal === 'number' ? fd.bal : null;
+            const en = typeof p.energy === 'number' ? p.energy : null;
+            const balTxt = bal === null ? '—' : `<span class="${bal < 0 ? 'bad' : ''}">${bal > 0 ? '+' : ''}${this.fmt(bal)}/h</span>`;
+            const enTxt = en === null ? '—' : `<span class="${en < 0 ? 'bad' : ''}">${this.fmt(en)}</span>`;
+            return `<div class="pl"><b>${p.n}</b><span>🍞 ${stock === null ? '—' : this.fmt(stock)}</span><span>${balTxt}</span><span>⚡ ${enTxt}</span></div>`;
+        }).join('');
+        return `<div class="card"><h4>🍞 Comida e energia <i>por planeta</i></h4>${rows}<div style="margin-top:6px;color:#94a3b8">Stock e energia: última leitura do jogo (barra de recursos / Vista do Império). Saldo de comida: lido da caixa de comida quando visitas o planeta ou corres «Verificar os planetas todos»; sem leitura, fica «—».</div></div>`;
     },
     expCard(ogl)
     {
@@ -28905,7 +29037,7 @@ const CmdNotes =
         if(!ogl?._account || !cmdDataReady(ogl)) return [];
         const now = Date.now(), lfRace = parseInt(ogl.db.options?.lfBuildRace) || 0;
         const nm = id => document.querySelector(`#planet-${id} .planet-name`)?.textContent.trim() || '';
-        const list = (ogl._account.getUpgradeOptions() || []).filter(o => isFinite(o.days) && o.gainMSUPerDay > 0 && !o.awaiting && !(o.busyUntil > now) && o.days < 60)
+        const list = (ogl._account.getUpgradeOptions() || []).filter(o => isFinite(o.days) && o.gainMSUPerDay > 0 && !o.awaiting && !(o.busyUntil > now) && !(o.centreBlockedUntil > now) && o.days < 60) // 1.0.68: centro LF bloqueado fora das sugestões
             .filter(o => !(o.isLf && !o.isLfResearch && lfRace && parseInt(ogl.db.myPlanets?.[o.planetID]?.lifeform) != lfRace))
             .sort((a, b) => a.days - b.days || b.gainMSUPerDay - a.gainMSUPerDay || a.costMSU - b.costMSU).slice(0, 6) // 1.0.24: mesmo desempate byPayback
             .map(o => ({ txt:`${String(o.name).replace(/\s*\(.*$/, '')} nv ${parseInt(o.level) || o.level}${o.techID > 100 && o.techID < 200 ? '' : ` · ${nm(o.planetID) || o.coords}`}`, days:o.days, payDays:(o.payDays ?? o.days), buildDays:(o.buildDays ?? 0), at:now,
@@ -29233,7 +29365,7 @@ const CmdHub =
         // top 3 da amortização (a mesma ordem da fila: byPayback — retorno, depois maior ganho/dia, depois menor custo; sem itens com falta de energia)
         try
         {
-            const opts = (ogl._account?.getUpgradeOptions?.() || []).filter(o => o && isFinite(o.days) && o.gainMSUPerDay > 0 && !o.energyShort);
+            const opts = (ogl._account?.getUpgradeOptions?.() || []).filter(o => o && isFinite(o.days) && o.gainMSUPerDay > 0 && !o.energyShort && !(o.centreBlockedUntil > Date.now())); // 1.0.68: centro LF bloqueado fora do top
             opts.sort((a, b) => a.days - b.days || b.gainMSUPerDay - a.gainMSUPerDay || a.costMSU - b.costMSU);
             // 404 1.0.43 · o nome perde o parêntesis (era o que transbordava do cartão) e o retorno traz o detalhe obra/retorno + a hora da leitura — a mesma base das Notas e passos
             const amortAt = Date.now();
@@ -30585,9 +30717,30 @@ const CmdVersion =
 {
     LOG:
     [
-        { v:'2.0.18', date:'11/12/2026', changes:
+        { v:'2.0.19', date:'11/12/2026', changes:
         [
-            '🔧 O menu «…» da tabela de espionagem agora ABRE MESMO: antes, ao clicar, o menu era criado mas ficava invisível — um estilo da própria linha cortava-o a zero píxeis. Agora abre visível junto ao botão, com «Ver relatório», «Marcar PNA» e «Ver saque por vaga», e fecha com a tecla Esc ou com um clique fora.',
+            '🔒 Centros de investigação de formas de vida bloqueados (enquanto uma pesquisa corre nesse planeta) passam a aparecer marcados «bloqueado até HH:MM» e saem das recomendações de amortização até lá.',
+            '📈 O retorno (amortização) agora explica-se: quando o valor muda entre medições, mostra como era e como ficou, o que mudou e a hora da medição; e cada linha indica que o retorno depende da produção daquele planeta.',
+            '🏷️ Cartões sem selo de retorno deixam de ficar em silêncio: passam a mostrar o motivo («bloqueado até…», «raça filtrada» ou «a medir»).',
+            '🍞 Novo cartão «Comida e energia» na Central › Estado: uma linha por planeta com o stock de comida, o saldo de comida e a energia.',
+            '🚀 No envio de frota, o valor da capacidade passa a dizer «stock da origem», para não se confundir com o que é preciso no destino.',
+        ] },
+        { v:'1.0.70', date:'11/12/2026', changes:
+        [
+            '🚀 Envio de frota — REMOVIDA a «falta no destino» (e o aviso de corpo trocado planeta/lua), por decisão do Ricardo depois de dois testes ao vivo falhados (1.0.68 e 1.0.69): a linha nunca apareceu, porque os planos eram lidos da lista «📌 A FAZER» da Central — que estava vazia — e não da Todolist do planeta de destino. Em vez de uma terceira tentativa, a funcionalidade sai por completo: o cálculo, a linha do passo II e os avisos foram apagados. Fica o que funcionava: na barra de capacidade, o valor continua rotulado honestamente como «stock da origem» — é o stock total do planeta de onde a frota sai, não uma quantidade necessária (era esse o antigo «req.»).',
+        ] },
+        { v:'1.0.69', date:'11/12/2026', changes:
+        [
+            '🔒 Centros de pesquisa de forma de vida bloqueados — correcção da 1.0.68 (testada ao vivo): o cadeado no cartão e a saída da fila livre funcionavam, mas os centros continuavam a ser RECOMENDADOS na barra «Amortização recomenda aqui», no cartão «Melhor retorno» e nas secções «A seguir» e «À espera de fila livre». Agora um centro bloqueado não aparece como recomendação em lado nenhum. E a hora do bloqueio passa a ser UMA só em todo o lado: o fim da fila de pesquisa de forma de vida do planeta — a pesquisa que está a correr MAIS as que estão em espera, porque a em espera começa logo a seguir e mantém o centro bloqueado. (Na 1.0.68 a hora mudava conforme a última leitura: o cartão dizia o fim da fila e a Amortização só o fim da pesquisa em curso.)',
+            '🚀 Envio de frota — a «falta no destino» nunca aparecia; correcção da 1.0.68 com as duas causas encontradas: (1) o 404 lia o destino de uma cópia interna que só actualiza em momentos discretos — enquanto compunhas a frota com os controlos do próprio jogo, essa cópia ainda trazia o destino por omissão (a lua do próprio planeta) e nunca casava com o plano; agora lê o destino actual dos controlos do jogo, o mesmo que vai ser enviado. (2) A linha e o aviso de corpo trocado (planeta/lua) só existiam no passo I — e no passo II, onde confirmas a missão e a carga, a barra do passo I está escondida. O passo II ganha a sua própria linha: «falta no destino p/ …» quando o destino tem uma evolução planeada na lista «A fazer», e o aviso vermelho quando o corpo escolhido (planeta/lua) não é o corpo do plano.',
+        ] },
+        { v:'1.0.68', date:'11/12/2026', changes:
+        [
+            '🔒 Centros de pesquisa de forma de vida BLOQUEADOS passam a dizer que estão bloqueados: enquanto uma pesquisa de forma de vida está a correr num planeta, o centro de pesquisa desse planeta não pode subir (o jogo desativa o botão e só diz «Desconhecido» — foi o que travou a Robótica 8 do a2-m, o Centro de Pesquisa 13 do a10 e a Robótica 10 do a14-m). Agora o 404 marca esses centros como «bloqueado até às HH:MM» (a hora em que a pesquisa acaba) e tira-os das recomendações até lá: saem da fila livre da Amortização, das sugestões das Notas e do top da Central, e na página dos edifícios o cartão mostra o cadeado com a hora.',
+            '↺ O retorno que muda entre leituras passa a vir EXPLICADO: o retorno de cada evolução é calculado com a produção actual daquele planeta, e a produção mexe (itens que acabam, rastejadores, filas) — por isso o mesmo item aparecia com 44 dias num momento e 49 noutro, e a ordem trocava em silêncio. Agora, quando o retorno de um item muda a sério, a linha da Amortização mostra «retorno mudou: X → Y» e o detalhe diz o que mudou (ganho por dia e/ou custo, com a hora da medição anterior). E o detalhe de cada linha passa a dizer sempre que o retorno depende da produção deste planeta — é por isso que o mesmo item tem retornos diferentes em planetas diferentes.',
+            '🏷 Nenhum cartão de tecnologia fica sem explicação: nas páginas de edifícios, instalações, investigação e forma de vida, os cartões que não tinham selo do 404 (e parecia que a evolução não existia) passam a mostrar um selo discreto com o motivo: «bloqueado até às HH:MM», «raça filtrada» (a definição que só mostra edifícios de uma raça) ou «a medir» (ainda sem retorno calculado para esse planeta).',
+            '🍞 Central › Estado: cartão novo «Comida e energia» com UMA linha por planeta — stock de comida, saldo de comida por hora e saldo de energia — para não teres de visitar os 14 planetas. Os valores vêm das leituras do próprio jogo, identificados pelo nome do recurso (comida é comida, população é outra coisa); o saldo de comida é lido da caixa de comida quando visitas o planeta ou corres a verificação, e onde ainda não houver leitura fica «—» em vez de um número inventado.',
+            '🚀 Envio de frota: o «req.» da barra de capacidade mostrava o stock TOTAL do planeta de origem e lia-se como «quantidade necessária» — enganava. Agora, quando o destino tem uma evolução planeada (da lista «A fazer»), o valor passa a ser o que FALTA no destino para essa evolução, com o rótulo a dizer isso; sem plano, o mesmo número aparece com o rótulo honesto «stock da origem». E se escolheres a lua quando o plano é no planeta (ou ao contrário), aparece um aviso vermelho por cima da barra a dizer qual é o corpo do plano — o destino continua a ser escolhido por ti e o envio continua a ser só teu.',
         ] },
         { v:'1.0.67', date:'11/12/2026', changes:
         [
@@ -31477,6 +31630,7 @@ const CmdBest =
         const fd = n => (!isFinite(n) || n >= 1e9) ? 'a medir' : n < 1 ? '<1 d' : n < 365 ? `${Math.round(n)} d` : `${(n / 365).toFixed(1).replace('.', ',')} a`;
         // 1.0.19 · limpar os selos guardados do tick anterior (um cartão pode sair da lista).
         items.forEach(li => { li._dkPay = null; });
+        const blk = o => o.centreBlockedUntil > Date.now() ? ` · 🔒 bloqueado até ${new Date(o.centreBlockedUntil).toLocaleTimeString('pt-PT', { hour:'2-digit', minute:'2-digit' })}` : ''; // 1.0.68
         best.forEach((o, i) =>
         {
             const li = document.querySelector(`li.technology[data-technology="${o.techID}"]`);
@@ -31484,7 +31638,7 @@ const CmdBest =
             // 1.0.21 · na página LF o selo de retorno e o contorno aparecem ao
             // carregar, como na Pesquisa LF e nas outras páginas — já não há
             // selo só ao clicar (a caixa de custo que o acompanhava foi removida).
-            li._dkPay = { text: `${i ? i + 1 : '⭐'} ${(o.awaiting || !(o.days < 1e9)) ? 'a medir' : fd(o.days)}${o.busyUntil > Date.now() ? ' · fila' : ''}`, rank: i + 1 };
+            li._dkPay = { text: `${i ? i + 1 : '⭐'} ${(o.awaiting || !(o.days < 1e9)) ? 'a medir' : fd(o.days)}${o.busyUntil > Date.now() ? ' · fila' : ''}${blk(o)}`, rank: i + 1 };
             li.classList.add(`dk_best${i + 1}`);
             const tag = document.createElement('span');
             tag.className = 'dk_bestTag';
@@ -31497,18 +31651,43 @@ const CmdBest =
             const li = document.querySelector(`li.technology[data-technology="${o.techID}"]`);
             if(!li || li.querySelector('.dk_bestTag')) return;
             // 1.0.21 · idem: selo cinzento ao carregar, como nas outras páginas.
-            li._dkPay = { text: `${(o.awaiting || !(o.days < 1e9)) ? 'a medir' : fd(o.days)}${o.busyUntil > Date.now() ? ' · fila' : ''}`, rank: 0 };
+            li._dkPay = { text: `${(o.awaiting || !(o.days < 1e9)) ? 'a medir' : fd(o.days)}${o.busyUntil > Date.now() ? ' · fila' : ''}${blk(o)}`, rank: 0 };
             const tag = document.createElement('span');
             tag.className = 'dk_bestTag dk_bestOther';
             tag.textContent = li._dkPay.text;
             li.appendChild(tag);
         });
-        if(best[0])
+        // 404 1.0.68 · nenhum cartão fica sem explicação: os que não receberam selo de
+        // retorno passam a mostrar um selo discreto com o MOTIVO (antes a ausência era
+        // silenciosa e parecia que a evolução não existia). Motivos, só dos dados que o
+        // 404 tem: centro de pesquisa LF bloqueado por uma pesquisa FV a correr neste
+        // planeta → «bloqueado até HH:MM»; edifício LF escondido pela definição de raça
+        // → «raça filtrada»; o resto → «a medir» (ainda sem retorno calculado aqui).
+        items.forEach(li =>
+        {
+            if(li.querySelector('.dk_bestTag')) return;
+            const tid = +li.dataset.technology;
+            const o = opts.find(x => +x.techID == tid && (comp == 'research' || String(x.planetID) == pid));
+            let why = 'a medir';
+            if(o && o.centreBlockedUntil > Date.now()) why = `🔒 bloqueado até ${new Date(o.centreBlockedUntil).toLocaleTimeString('pt-PT', { hour:'2-digit', minute:'2-digit' })}`;
+            else if(o && o.isLf && !o.isLfResearch && !mecha) why = 'raça filtrada';
+            const tag = document.createElement('span');
+            tag.className = 'dk_bestTag dk_bestOther dk_bestWhy';
+            tag.textContent = why;
+            if(why == 'a medir') tag.title = 'O 404 ainda não tem retorno calculado para esta evolução neste planeta (sem leitura suficiente) — por isso não há selo de retorno.';
+            li.appendChild(tag);
+        });
+        // 404 1.0.69 · a barra «recomenda aqui» NÃO recomenda centros de pesquisa LF
+        // bloqueados: na 1.0.68 o selo do cartão já dizia «🔒 bloqueado», mas a barra
+        // continuava a apontar para eles (eram o best[0] desta página). Os selos e os
+        // contornos dos cartões não mudam — só a escolha da barra salta os bloqueados.
+        const rec = all.filter(o => !(o.centreBlockedUntil > Date.now()));
+        if(rec[0])
         {
             const anchor = document.querySelector('#technologies, .technologies, #lifeform, #content') ;
             const bar = document.createElement('div');
             bar.className = 'dk_bestBar';
-            bar.innerHTML = `⭐ Amortização recomenda aqui: <b>${best[0].name || best[0].techID} ${best[0].level}</b> · retorno ${fd(best[0].days)}${best[1] ? ` · depois ${best[1].name || best[1].techID} ${best[1].level} (${fd(best[1].days)})` : ''}`;
+            bar.innerHTML = `⭐ Amortização recomenda aqui: <b>${rec[0].name || rec[0].techID} ${rec[0].level}</b> · retorno ${fd(rec[0].days)}${rec[1] ? ` · depois ${rec[1].name || rec[1].techID} ${rec[1].level} (${fd(rec[1].days)})` : ''}`;
             // 404 5.5.0.015: a barra fica por cima de toda a grelha (#technologies); dentro dos grupos da forma de vida desalinhava os quadrados
             const techBox = items[0].closest('#technologies');
             if(techBox?.parentNode) techBox.parentNode.insertBefore(bar, techBox);
