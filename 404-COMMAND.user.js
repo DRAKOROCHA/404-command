@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.16
+// @version         2.0.17
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND: PNA, cartões compactos, setas exteriores e atalhos de frota corrigidos · 1.0.44 (simplificação do painel de espionagem + lembrete «por reciclar» do simulador; 1.0.43 intacta)
@@ -1112,9 +1112,6 @@ class OGLight
                     galaxyRight: 'd',
                     galaxyReload: 'f',
                     galaxySpySystem: 'r',
-                    backFirstFleet: 'f',
-                    backLastFleet: 'l',
-                    discovery: 'u',
                     showMenuResources: 'v',
                 }
             }
@@ -1125,6 +1122,11 @@ class OGLight
         this.db.options = Object.assign({}, dbDefaults.options, this.db.options || {});
         if(!this.db.options.allyShareUrl) this.db.options.allyShareUrl = dbDefaults.options.allyShareUrl; // 5.5.0.059: endereço da folha da aliança já incluído
         this.db.options.keyboardActions = Object.assign({}, dbDefaults.options.keyboardActions, this.db.options.keyboardActions || {});
+        // 404 1.0.66: acções de teclado removidas (recolher frotas e descobertas em massa eram envios automáticos) — limpar as chaves guardadas para a página de teclas não mostrar acções mortas.
+        ['backFirstFleet', 'backLastFleet', 'discovery'].forEach(k => delete this.db.options.keyboardActions[k]);
+        // 404 1.0.66: a limpeza automática de mensagens acabou — as opções ficam desligadas e sem efeito (a limpeza manual continua).
+        this.db.options.autoCleanReports = false;
+        this.db.options.autoCleanCounterSpies = false;
         this.db.fleetLimiter = Object.assign({}, dbDefaults.fleetLimiter, this.db.fleetLimiter || {});
         this.db.configState = Object.assign({}, dbDefaults.configState, this.db.configState || {});
         this.db.tags = Object.assign({}, dbDefaults.tags, this.db.tags || {});
@@ -1399,9 +1401,7 @@ class OGLight
             new MovementManager(this);
             new TechManager(this);
             new JumpgateManager(this);
-            try { this._ui?.installSpyQueue?.(); } catch(error) { console.warn('OGL spy queue', error); }
             if(this.db.race) delete this.db.race; // 404 5.4.3.79: o plano antigo (corrida) saiu
-            try { if(this.db.spyPending?.length) { this._ui?.startSpyPendingWatch?.(); this._ui?.renderSpyPending?.(); } } catch(error) { console.warn('OGL spy pending', error); }
             new EmpireManager(this);
 
             /*
@@ -1849,65 +1849,47 @@ class OGLight
             }
             else if(settings.url.indexOf('action=miniFleet') >= 0 && settings.url.indexOf('mission=15') < 0)
             {
+                // 404 1.0.66: sem fila de mini-frotas nem repetições — este ramo só faz a
+                // contabilidade das respostas aos envios que o próprio jogo fez (cliques
+                // do jogador nos ecrãs do jogo). O 404 nunca envia nem repete envios.
                 const json = xhr?.responseJSON;
                 if(!json) return;
 
                 Util.updateToken(json.newAjaxToken);
 
-                const maxRetry = 1;
                 const url = new URLSearchParams(settings.data);
                 const galaxy = url.get('galaxy');
                 const system = url.get('system');
                 const position = url.get('position');
                 const type = url.get('type');
                 const mission = url.get('mission');
-                const uid = url.get('uid');
-                const token = url.get('token');
-                const popup = url.get('popup');
-                let retry = parseInt(url.get('retry') || 0);
-                const status = json.response?.success ? 'done' : retry < maxRetry ? 'prepare' : 'fail';
+                const status = json.response?.success ? 'done' : 'fail';
 
                 document.querySelectorAll(`[data-spy-coords="${galaxy}:${system}:${position}:${type}"]`).forEach(e =>
                 {
-                    e.setAttribute('data-spy', status == 'fail' && retry < maxRetry ? 'prepare' : status);
+                    e.setAttribute('data-spy', status);
                 });
 
-                if(!json.response?.success && retry < maxRetry)
-                {
-                    setTimeout(() => self._fleet.sendNextMiniFleet(retry+1), 1000); // if it goes too fast, server return an undefined error
-                    return;
-                }
-                else if(!json.response?.success)
+                if(!json.response?.success)
                 {
                     showNotification(json.error?.message || json.response?.message, 'error');
-                    if(mission == 6) self._ui?.addSpyPending?.({ galaxy:galaxy, system:system, position:position, type:type }, json.error?.message || json.response?.message || '');
-                    self._fleet.miniFleetQueue.shift();
-                    self._fleet.sendNextMiniFleet();
                     return;
                 }
-                else
+
+                getAjaxEventbox();
+                refreshFleetEvents(true);
+
+                if(mission == 6 && (type == 1 || type == 3))
                 {
-                    if(status == 'done')
-                    {
-                        getAjaxEventbox();
-                        refreshFleetEvents(true);
-
-                        if(mission == 6 && (type == 1 || type == 3))
-                        {
-                            self.db.pdb[`${galaxy}:${system}:${position}`].spy = self.db.pdb[`${galaxy}:${system}:${position}`].spy || {};
-                            self.db.pdb[`${galaxy}:${system}:${position}`].spy[type] = serverTime.getTime();
-                        }
-
-                        addToTable(json.response.message, "success", json.response.shipsSent);
-                        $("#slotUsed").html(tsdpkt(json.response.slots));
-                        setShips("probeValue", tsdpkt(json.response.probes));
-                        setShips("recyclerValue", tsdpkt(json.response.recyclers));
-                        setShips("missileValue", tsdpkt(json.response.missiles));
-
-                        self._fleet.miniFleetQueue.shift();
-                        self._fleet.sendNextMiniFleet();
-                    }
+                    self.db.pdb[`${galaxy}:${system}:${position}`].spy = self.db.pdb[`${galaxy}:${system}:${position}`].spy || {};
+                    self.db.pdb[`${galaxy}:${system}:${position}`].spy[type] = serverTime.getTime();
                 }
+
+                addToTable(json.response.message, "success", json.response.shipsSent);
+                $("#slotUsed").html(tsdpkt(json.response.slots));
+                setShips("probeValue", tsdpkt(json.response.probes));
+                setShips("recyclerValue", tsdpkt(json.response.recyclers));
+                setShips("missileValue", tsdpkt(json.response.missiles));
             }
             else if(settings.url.indexOf('page=highscoreContent') >= 0 || settings.url.indexOf('action=fetchHighscoreContent') >= 0)
             {
@@ -2012,26 +1994,6 @@ class OGLight
 
                         document.querySelector('#messagescomponent').dataset.tab = tab;
                     }
-                }
-                else if(this.url.indexOf('action=miniFleet') >= 0) // minifleet must be managed in a list
-                {
-                    const params = new URLSearchParams(settings.data || '');
-                    if(!params || params?.has?.('uid') || !self._fleet?.miniFleetQueue) return true;
-
-                    const fleet = Object.fromEntries(params.entries());
-                    fleet.shipCount = fleet.shipCount || self.db.spyProbesCount;
-                    fleet.uid = crypto.randomUUID();
-                    fleet.retry = 0;
-
-                    document.querySelectorAll(`[data-spy-coords="${fleet.galaxy}:${fleet.system}:${fleet.position}:${fleet.type}"]`).forEach(e =>
-                    {
-                        e.setAttribute('data-spy', 'prepare');
-                    });
-
-                    self._fleet.miniFleetQueue.push(fleet);
-                    if(!self._fleet.isMiniFleetProcessing) self._fleet.sendNextMiniFleet();
-
-                    return false;
                 }
             }
         });
@@ -3719,8 +3681,10 @@ class LangManager extends Manager
             menu:"Abrir/fechar o menu do 404 COMMAND",
             quickRaid:"Raid rápido",
             attackNext:"Atacar o planeta seguinte",
-            autoCleanReports:"Limpar relatórios automaticamente",
-            autoCleanCounterSpies:"Limpar contra-espionagens automaticamente",
+            autoCleanReports:"Limpar relatórios automaticamente (sem efeito)",
+            autoCleanCounterSpies:"Limpar contra-espionagens automaticamente (sem efeito)",
+            autoCleanReportsTT:"Desligado de vez na 1.0.66: o 404 nunca apaga mensagens sozinho. A limpeza manual na tabela de espionagem (menu «Limpar» e a vassoura das contra-espionagens, sempre com a tua acção) continua a funcionar.",
+            autoCleanCounterSpiesTT:"Desligado de vez na 1.0.66: o 404 nunca apaga mensagens sozinho. A limpeza manual na tabela de espionagem (menu «Limpar» e a vassoura das contra-espionagens, sempre com a tua acção) continua a funcionar.",
             noCurrentPin:"Erro: nenhum alvo fixado",
             backFirstFleet:"Recolher a primeira frota",
             backLastFleet:"Recolher a última frota enviada",
@@ -3737,7 +3701,7 @@ class LangManager extends Manager
             galaxyShare:"Partilhar varredura da galáxia com a aliança",
             galaxyShareTT:"Envia para a folha da aliança os sistemas que viste na galáxia (jogador, aliança, estado, actividade, ranking, lua, destroços) com a hora e o teu nome, no máximo 1 vez a cada 5 minutos e só o que mudou. A lista de Alvos passa a juntar os sistemas varridos por todos os que ligaram isto (só eles veem os dados da aliança). NUNCA envia relatórios de espionagem: sem recursos, frota ou defesa. Desligado = não envia nada nem vê a varredura da aliança.",
             pnaList:"🤝 PNA — Pacto de Não Agressão",
-            pnaListTT:"Jogadores e alianças com quem tens um Pacto de Não Agressão: nos painéis do 404 (Alvos e tabela de espionagem) ficam com o selo «🤝 PNA» e é impossível espiar ou atacar a partir daí — ícones de espionagem, re-espiar, espadas, clique no saque, «Re-espiar antigo», «re-espiar 10», «Sugerir alvo»/«melhor alvo» e a Fila de raids ignoram-nos. Os botões do próprio jogo não são afetados.",
+            pnaListTT:"Jogadores e alianças com quem tens um Pacto de Não Agressão: nos painéis do 404 (Alvos e tabela de espionagem) ficam com o selo «🤝 PNA» e é impossível espiar ou atacar a partir daí — ícones de espionagem, re-espiar, espadas, clique no saque, «Sugerir alvo»/«melhor alvo» e a Fila de raids ignoram-nos. Os botões do próprio jogo não são afetados.",
             dkDayAuto:"Abrir o Resumo do dia automaticamente",
             dkDayAutoTT:"Abre o painel do dia da Central 404 sozinho, uma vez por dia, na primeira página carregada a partir das 05:00. Se fechares o painel, ele não volta a abrir nesse dia. Desligado = nunca abre sozinho (a Central continua disponível no menu).",
             allyShareUrl:"Endereço da folha da aliança",
@@ -5780,281 +5744,6 @@ class UIManager extends Manager
         }
     }
 
-    installSpyQueue()
-    {
-        if(this.spyQueueInstalled) return;
-
-        const page = unsafeWindow;
-        const original = page.sendShips;
-        if(typeof original !== 'function') return;
-
-        this.spyQueueInstalled = true;
-        this.originalSendShips = original;
-        const self = this;
-
-        const wrapper = function(order, galaxy, system, position, type)
-        {
-            if(parseInt(order) != 6) return original.apply(this, arguments);
-            self.queueSpy(Array.prototype.slice.call(arguments));
-        };
-
-        try
-        {
-            if(typeof exportFunction === 'function') exportFunction(wrapper, page, { defineAs:'sendShips' }); // Firefox
-            else page.sendShips = wrapper;
-        }
-        catch(error)
-        {
-            console.warn('OGL spy queue install', error);
-        }
-    }
-
-    addSpyPending(target, message)
-    {
-        // só vale a pena repetir quando faltaram sondas ou slots (alvos em férias/proteção voltariam a falhar)
-        const text = String(message || '').toLowerCase();
-        const noSlots = /slot|frota|fleet/.test(text);
-        const noProbes = /sond|probe|espion/.test(text);
-        if(!noSlots && !noProbes) return;
-
-        const db = this.ogl.db;
-        db.spyPending = db.spyPending || [];
-        const key = `${target.galaxy}:${target.system}:${target.position}:${target.type}`;
-        if(!db.spyPending.some(item => item.key == key)) db.spyPending.push({ key:key, args:[6, target.galaxy, target.system, target.position, target.type] });
-
-        // quando voltam: sondas a regressar (ou qualquer frota, se faltaram slots)
-        const now = serverTime.getTime();
-        const returns = Object.values(this.ogl.cache?.movements || {}).flat()
-            .filter(m => m && m.isBack && (noSlots || m.mission == 6))
-            .map(m => this.ogl._time.getObj(m.arrivalTime, 'client').server)
-            .filter(t => t > now)
-            .sort((a, b) => a - b);
-
-        const readyAt = returns.length ? returns[0] + 3000 : now + 60000;
-        db.spyPendingReadyAt = db.spyPendingReadyAt && db.spyPendingReadyAt > now ? Math.min(db.spyPendingReadyAt, readyAt) : readyAt;
-        db.spyPendingNotified = false;
-
-        this.ogl.save?.();
-        this.startSpyPendingWatch();
-        this.renderSpyPending();
-    }
-
-    startSpyPendingWatch()
-    {
-        if(this.spyPendingTimer) return;
-        this.spyPendingTimer = setInterval(cmdVisible(() => { try { this.renderSpyPending(); } catch(error) { console.warn('OGL spy pending', error); } }), 5000);
-    }
-
-    renderSpyPending()
-    {
-        const db = this.ogl.db;
-        const pending = db.spyPending || [];
-        let box = document.querySelector('.ogl_spyPending');
-
-        if(pending.length < 1)
-        {
-            box?.remove();
-            return;
-        }
-
-        const now = serverTime.getTime();
-        const canSend = typeof (this.originalSendShips || unsafeWindow.sendShips) === 'function';
-
-        // na Galáxia o jogo mostra sondas e slots: se já chegam, fica pronto antes da hora estimada
-        let liveReady = false;
-        try
-        {
-            const probes = parseInt(String(document.querySelector('#probeValue')?.textContent || '').replace(/\D/g, ''));
-            const slotText = document.querySelector('#slotUsed')?.parentElement?.textContent || '';
-            const slots = slotText.match(/(\d+)\s*\/\s*(\d+)/);
-            const needProbes = Math.max(1, parseInt(db.spyProbesCount) || 1);
-            if(!isNaN(probes) && probes >= needProbes && (!slots || parseInt(slots[1]) < parseInt(slots[2]))) liveReady = true;
-        }
-        catch(error) {}
-
-        const ready = liveReady || now >= (db.spyPendingReadyAt || 0);
-
-        // ainda sem sondas/slots: não mostra nada (a fila fica guardada e é vigiada de 5 em 5 s)
-        if(!ready)
-        {
-            box?.remove();
-            return;
-        }
-
-        if(!MovementManager.spyReadyStyleAdded)
-        {
-            MovementManager.spyReadyStyleAdded = true;
-            GM_addStyle(`
-                .ogl_spyPending{position:fixed;left:50%;transform:translateX(-50%);bottom:96px;z-index:99981;display:flex;gap:10px;align-items:center;max-width:calc(100vw - 20px);flex-wrap:wrap;justify-content:center}
-                .ogl_spyGo{background:#2b6a3a;color:#fff;font:700 16px/1.2 Arial;padding:14px 22px;border-radius:10px;cursor:pointer;user-select:none;touch-action:manipulation;box-shadow:0 0 14px #000;border:2px solid #6fd18b;animation:oglSpyPulse 1.4s ease-in-out infinite;text-decoration:none;white-space:nowrap}
-                .ogl_spyGo:hover{background:#38874b}
-                .ogl_spyClear{background:#1c2a34;color:#9fb3c8;font:12px Arial;padding:8px 12px;border-radius:8px;cursor:pointer;border:1px solid #3d6a8f;box-shadow:0 0 8px #000}
-                @keyframes oglSpyPulse{50%{box-shadow:0 0 22px rgba(111,209,139,.8)}}
-            `);
-        }
-
-        if(!box) box = Util.addDom('div', { class:'ogl_spyPending', parent:document.body });
-        box.innerHTML = '';
-
-        if(canSend)
-        {
-            // 1 toque = 1 espionagem (regra do OGame): cada toque envia só a próxima
-            Util.addDom('div', { class:'ogl_spyGo', parent:box, child:`🛰 Espiar próximo (1/${pending.length})`, onclick:() =>
-            {
-                const item = (db.spyPending || []).shift();
-                if(!db.spyPending?.length) db.spyPendingReadyAt = 0;
-                this.ogl.save?.();
-                if(item) this.queueSpy(item.args);
-                this.renderSpyPending();
-            }});
-        }
-        else
-        {
-            const [, g, s] = pending[0]?.args || [];
-            Util.addDom('a', { class:'ogl_spyGo', parent:box, href:`https://${window.location.host}/game/index.php?page=ingame&component=galaxy${g ? `&galaxy=${g}&system=${s}` : ''}`, child:`🛰 Abrir Galáxia para espiar (${pending.length})` });
-        }
-
-        Util.addDom('div', { class:'ogl_spyClear', parent:box, child:'Limpar', onclick:() =>
-        {
-            db.spyPending = [];
-            this.ogl.save?.();
-            box.remove();
-        }});
-
-        // aviso uma vez quando ficam prontas: som, vibração e notificação
-        if(!db.spyPendingNotified)
-        {
-            db.spyPendingNotified = true;
-            this.ogl.save?.();
-
-            try
-            {
-                const Ctx = window.AudioContext || window.webkitAudioContext || unsafeWindow.AudioContext;
-                if(Ctx)
-                {
-                    this.spyAudio = this.spyAudio || new Ctx();
-                    const ctx = this.spyAudio;
-                    if(ctx.state === 'suspended') ctx.resume();
-                    [0, 0.18].forEach((offset, i) =>
-                    {
-                        const osc = ctx.createOscillator();
-                        const gain = ctx.createGain();
-                        const t = ctx.currentTime + offset;
-                        osc.type = 'sine';
-                        osc.frequency.value = i ? 1320 : 880;
-                        gain.gain.setValueAtTime(0.0001, t);
-                        gain.gain.exponentialRampToValueAtTime(0.2, t + 0.02);
-                        gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.15);
-                        osc.connect(gain).connect(ctx.destination);
-                        osc.start(t);
-                        osc.stop(t + 0.16);
-                    });
-                }
-            }
-            catch(error) {}
-
-            try { navigator.vibrate?.([200, 100, 200]); } catch(error) {}
-
-            if(typeof Notification !== 'undefined' && Notification.permission === 'granted')
-            {
-                try { new Notification(`OGame ${this.ogl.server.name}`, { body:`Sondas prontas: ${pending.length} espionage${pending.length > 1 ? 'ns' : 'm'} por fazer`, tag:'ogl-spy-pending' }); } catch(error) {}
-            }
-        }
-    }
-
-    queueSpy(args, playerID)
-    {
-        const [order, g, s, p] = args;
-        const coords = `${g}:${s}:${p}`;
-        const player = String(playerID || this.ogl.db.pdb?.[coords]?.uid || coords);
-
-        this.spyQueue = this.spyQueue || [];
-        if(this.spyQueue.some(item => item.args.join(':') === args.join(':'))) return; // já está na fila
-
-        this.spyQueue.push({ args:args, player:player });
-        document.querySelectorAll(`[data-spy-coords="${coords}:${args[4]}"]`).forEach(e => e.setAttribute('data-spy', 'prepare'));
-
-        this.updateSpyQueueBadge();
-        this.processSpyQueue();
-    }
-
-    processSpyQueue()
-    {
-        if(this.spyQueueRunning) return;
-        this.spyQueueRunning = true;
-
-        const next = () =>
-        {
-            const item = this.spyQueue?.[0];
-            if(!item)
-            {
-                this.spyQueueRunning = false;
-                this.updateSpyQueueBadge();
-                return;
-            }
-
-            // mesmo jogador: logo a seguir; jogador diferente: 3 s depois do último envio
-            const now = Date.now();
-            const samePlayer = this.lastSpyPlayer === item.player;
-            const wait = samePlayer || !this.lastSpyTime ? 0 : Math.max(0, this.lastSpyTime + this.spyGap - now);
-
-            this.spyWaitUntil = now + wait;
-            this.updateSpyQueueBadge();
-
-            setTimeout(() =>
-            {
-                this.spyQueue.shift();
-
-                try
-                {
-                    const send = this.originalSendShips || unsafeWindow.sendShips;
-                    send.apply(unsafeWindow, item.args);
-                }
-                catch(error)
-                {
-                    console.warn('OGL spy send', error);
-                }
-
-                if(!samePlayer || !this.lastSpyTime) this.spyGap = 3000;
-                this.lastSpyPlayer = item.player;
-                this.lastSpyTime = Date.now();
-
-                next();
-            }, wait);
-        };
-
-        next();
-    }
-
-    updateSpyQueueBadge()
-    {
-        const count = this.spyQueue?.length || 0;
-        let badge = document.querySelector('.ogl_spyQueue');
-
-        if(count < 1)
-        {
-            clearInterval(this.spyBadgeTimer);
-            badge?.remove();
-            return;
-        }
-
-        if(!badge)
-        {
-            badge = Util.addDom('div', { class:'ogl_spyQueue', parent:document.body });
-            badge.style.cssText = 'position:fixed;left:50%;transform:translateX(-50%);bottom:60px;z-index:99980;background:#1c2a34;border:1px solid #3d6a8f;border-radius:16px;padding:5px 14px;color:#cfe3f5;font-size:12px;box-shadow:0 0 10px #000;pointer-events:none';
-        }
-
-        const render = () =>
-        {
-            const left = Math.max(0, Math.ceil(((this.spyWaitUntil || 0) - Date.now()) / 1000));
-            badge.textContent = `🛰 ${this.spyQueue?.length || 0} espionage${(this.spyQueue?.length || 0) > 1 ? 'ns' : 'm'} em fila${left ? ` · próxima em ${left} s` : ''}`;
-        };
-
-        render();
-        clearInterval(this.spyBadgeTimer);
-        this.spyBadgeTimer = setInterval(cmdVisible(render), 1000);
-    }
-
     addSpyIcons(params = {})
     {
         const { parent, coords, uniqueType, displayActivity, playerID, planetID } = params;
@@ -6080,9 +5769,8 @@ class UIManager extends Manager
                 'data-spy-coords': `${coordStr}:${typeNum}`,
                 child: childIcon,
                 parent:parent,
-                onclick: isSendShipsMode
-                ? () => this.queueSpy([6, g, s, p, typeNum], playerID)
-                : () => window.location.href = `https://${window.location.host}/game/index.php?page=ingame&component=fleetdispatch&cp=${this.ogl?.account?.currentPlanetID || ''}&galaxy=${g}&system=${s}&position=${p}&type=${typeNum}`
+                // 404 1.0.66: espiar abre sempre o Envio de Frota do jogo já apontado ao alvo (antes, com jogador conhecido, ia para a fila de espionagem, que enviava por API — removida).
+                onclick: () => window.location.href = `https://${window.location.host}/game/index.php?page=ingame&component=fleetdispatch&cp=${this.ogl?.account?.currentPlanetID || ''}&galaxy=${g}&system=${s}&position=${p}&type=${typeNum}`
             }
 
             if(isSendShipsMode) iconProps.title = this.loca(titleKey);
@@ -7802,14 +7490,7 @@ class TopbarManager extends Manager
             if(row) { row.classList.add('dk_best'); row.scrollIntoView({ block:'center', behavior:'smooth' }); }
             else alert(`Melhor alvo: [${pick.coords}] ${pick.name || ''} · saque ${Util.formatNumber(pick.intel.carry || pick.intel.loot)} (está fora das 150 linhas visíveis)`);
         }});
-        Util.addDom('span', { class:'dk_pill tooltip', parent:filters, child:'👁 re-espiar 10', title:'Espia de uma vez os 10 alvos com mais saque cujo relatório tem mais de 3 h (ou que ainda não foram espiados). Usa a fila de espionagem normal.', onclick:() =>
-        {
-            const val = e => e.intel ? (e.intel.carry || e.intel.loot || 0) : (e.econ || 0) / 1000;
-            const list = entries.filter(e => !pnaOf(e) && (!e.intel || (!e.intel.flying && e.intel.ageHours > 3))).sort((a, b) => val(b) - val(a)).slice(0, 10);
-            if(!list.length) { alert('Os relatórios dos alvos desta lista são todos recentes.'); return; }
-            list.forEach(e => { const [g, sy, po] = e.coords.split(':'); try { this.ogl._ui.queueSpy([6, g, sy, po, 1], e.uid); } catch(err) { console.warn('404 espiar', err); } });
-            alert(`${list.length} sondas postas na fila de espionagem.`);
-        }});
+        // 404 1.0.66: o botão «👁 re-espiar 10» saiu — espiar em lote era envio automático por API.
         if(!document.querySelector('#dk_bestCss')) { const st = document.createElement('style'); st.id = 'dk_bestCss'; st.textContent = '.ogl_inactiveFloat .ogl_list>div.dk_best{outline:2px solid #fb923c;outline-offset:-2px;background:rgba(251,146,60,.16)!important;box-shadow:0 0 12px rgba(251,146,60,.35)}'; document.head.appendChild(st); }
 
         if(hunter)
@@ -8187,15 +7868,9 @@ class FleetManager extends Manager
     load()
     {
         this.validationReady = true;
-        this.miniFleetQueue = [];
 
-        // lock the "shipsendingDone" game variable as we use our miniFleetQueue now
-        try
-        {
-            unsafeWindow.shipsendingDone = 1;
-            Object.defineProperty(unsafeWindow, 'shipsendingDone', { value:1, writable:false });
-        }
-        catch(error) { console.warn('OGL shipsendingDone já trancado', error); }
+        // 404 1.0.66: a fila de mini-frotas e a trava de «shipsendingDone» saíram — os
+        // envios rápidos voltam a ser só os do próprio jogo, sem intercepção do 404.
 
         this.checkSendShips();
 
@@ -9914,42 +9589,6 @@ class FleetManager extends Manager
         }
     }
 
-    sendNextMiniFleet(retry)
-    {
-        if(this.miniFleetQueue.length < 1)
-        {
-            this.isMiniFleetProcessing = false;
-            return;
-        }
-
-        this.isMiniFleetProcessing = true;
-
-        const item = this.miniFleetQueue[0];
-        item.token = token;
-        item.retry = retry || 0;
-
-        if(item.additionalParams && typeof item.additionalParams === 'object')
-        {
-            Object.keys(item.additionalParams).map(key =>
-            {
-                if(!item[key]) item[key] = item.additionalParams[key];
-            });
-        }
-
-        $.ajax(miniFleetLink,
-        {
-            data:item,
-            dataType:"json",
-            type:"POST"
-        })
-        .fail(() =>
-        {
-            showNotification("Network error", 'error');
-            this.miniFleetQueue.shift();
-            this.sendNextMiniFleet(); // to reset this.isMiniFleetProcessing
-        });
-    }
-
     checkSendShips()
     {
         document.querySelectorAll(':is([onclick*="sendShips"], [onclick*="sendShipsWithPopup"]):not([data-spy-coords]), .ogl_shouldUpdate[data-spy-coords]').forEach(e =>
@@ -9963,62 +9602,6 @@ class FleetManager extends Manager
         });
     }
 
-    updateSystemSpy()
-    {
-        const self = this;
-
-        document.querySelector('.spysystemlink').addEventListener('click', event =>
-        {
-            event.preventDefault();
-            event.stopPropagation();
-
-            const shortcutButton = document.querySelector('[data-key-id="galaxySpySystem"]');
-            const targetUrl =  event.target.getAttribute('data-target-url');
-            if(!targetUrl) return;
-
-            let hasError = false;
-
-            shortcutButton?.setAttribute('data-spy', 'prepare');
-
-            $.post(targetUrl,
-            {
-                galaxy:$("#galaxy_input").val(),
-                system:$("#system_input").val(),
-                token:token
-            }, 'json')
-            .done(function(json)
-            {
-                const data = JSON.parse(json);
-                token = data.newAjaxToken;
-
-                updateOverlayToken('phalanxDialog', data.newAjaxToken);
-                updateOverlayToken('phalanxSystemDialog', data.newAjaxToken);
-
-                if(!data.count)
-                {
-                    self.ogl._notification.addToQueue(data.text, false);
-                    hasError = true;
-                }
-
-                data.planets.forEach(params =>
-                {
-                    document.querySelectorAll(`[data-spy-coords="${params.galaxy}:${params.system}:${params.position}:${params.type}"]`).forEach(e => e.setAttribute('data-spy', 'done'));
-
-                    if(self.ogl.db.pdb[`${params.galaxy}:${params.system}:${params.position}`])
-                    {
-                        const spyKey = `${params.galaxy}:${params.system}:${params.position}`;
-                        let spyData = self.ogl.db.pdb[spyKey].spy;
-                        if(!spyData || Array.isArray(spyData)) spyData = { 1:spyData?.[0] || 0, 2:0, 3:spyData?.[1] || 0 };
-                        spyData[params.type] = serverTime.getTime();
-                        self.ogl.db.pdb[spyKey].spy = spyData;
-                    }
-                });
-
-                if(hasError) shortcutButton?.setAttribute('data-spy', 'fail');
-                else shortcutButton?.setAttribute('data-spy', 'done');
-            });
-        });
-    }
 }
 
 class GalaxyManager extends Manager
@@ -10048,12 +9631,6 @@ class GalaxyManager extends Manager
             #galaxyContent .dk_pnaButton:hover{opacity:1;filter:drop-shadow(0 0 4px #a78bfa)}
             #galaxyContent .dk_lootTiers{display:inline-block;margin-left:6px;padding:1px 6px;border:1px solid rgba(251,146,60,.55);border-radius:5px;background:rgba(124,45,18,.35);color:#fdba74;font-size:9.5px;font-weight:800;cursor:pointer;vertical-align:middle;white-space:nowrap}
             #galaxyContent .dk_lootTiers:hover{filter:drop-shadow(0 0 4px #fb923c)}
-            #galaxyContent .dk_lootTierPanel{background:#0f172a;border:1px solid rgba(56,189,248,.45);border-radius:8px;padding:6px 10px;margin:2px 4px 6px;font-size:11px;color:#e2e8f0;box-shadow:0 8px 24px rgba(0,0,0,.45)}
-            #galaxyContent .dk_lootTierPanel .dk_ltHead{color:#7dd3fc;font-weight:700;margin-bottom:4px}
-            #galaxyContent .dk_lootTierPanel .dk_ltRow{display:flex;align-items:center;gap:12px;padding:1px 0;flex-wrap:wrap}
-            #galaxyContent .dk_lootTierPanel .dk_ltWave{color:#94a3b8;min-width:74px;white-space:nowrap}
-            #galaxyContent .dk_lootTierPanel .dk_ltAmt{color:#fdba74;font-weight:800;min-width:76px;white-space:nowrap}
-            #galaxyContent .dk_lootTierPanel .dk_ltShip{white-space:nowrap}
         `);
 
         this.galaxy = galaxy;
@@ -10073,7 +9650,6 @@ class GalaxyManager extends Manager
 
         submitForm();
 
-        this.ogl._fleet.updateSystemSpy();
     }
 
     check(data)
@@ -10451,8 +10027,10 @@ class GalaxyManager extends Manager
 
     // 404 1.0.65 · selo 💰 e painel do saque por vagas na linha da galáxia.
     // Os dados vêm do CmdLootTiers (só spyIntel já guardado — nenhum pedido
-    // novo). Em PNA não há tabela: fica só o selo 🤝. As linhas do painel
-    // não são clicáveis nem enviam nada — é leitura.
+    // novo). Em PNA não há tabela: fica só o selo 🤝.
+    // 404 1.0.66 · o painel é o componente partilhado CmdLootTiers (grelha
+    // alinhada); cada célula abre o Envio de Frota já preenchido com essa
+    // nave e essa quantidade — enviar é sempre um clique do jogador no jogo.
     addLootTiers(player, row, coords, allyTag, allyId)
     {
         row.querySelector('.dk_lootTiers')?.remove();
@@ -10480,20 +10058,9 @@ class GalaxyManager extends Manager
         if(panel) { panel.style.display = panel.style.display == 'none' ? '' : 'none'; return; }
         panel = Util.addDom('div', { class:'dk_lootTierPanel', 'data-coords':coords });
         parent.insertBefore(panel, row.nextSibling);
-        Util.addDom('div', { class:'dk_ltHead', parent:panel, child:`💰 Saque por vagas — relatório há ${data.ageText}${data.type == 3 ? ' · ☾ lua' : ''}${data.stale ? ' · <i>antigo</i>' : ''} · só leitura (nada se envia daqui)` });
-        data.rows.forEach((r, i) =>
-        {
-            const line = Util.addDom('div', { class:'dk_ltRow', parent:panel });
-            const share = r.share * 100;
-            const shareTxt = (share >= 10 ? Math.round(share) : Math.round(share * 10) / 10).toString().replace('.', ',');
-            Util.addDom('span', { class:'dk_ltWave', parent:line, child:`Vaga ${i + 1} · ${shareTxt}%` });
-            Util.addDom('span', { class:'dk_ltAmt', parent:line, child:Util.formatToUnits(r.wave, false, false, true) });
-            data.ships.forEach(id =>
-            {
-                const cell = Util.addDom('span', { class:`ogl_icon ogl_${id} dk_ltShip`, parent:line, child:r.counts[id] === null ? '—' : Util.formatNumber(r.counts[id]) });
-                if(r.counts[id] === null) cell.title = 'Capacidade desconhecida — abre o Envio de Frota uma vez para o jogo a mostrar';
-            });
-        });
+        const [g, s, p] = coords.split(':');
+        const head = `💰 Saque por vagas — relatório há ${data.ageText}${data.type == 3 ? ' · ☾ lua' : ''}${data.stale ? ' · <i>antigo</i>' : ''} · o envio abre preenchido — quem envia és tu`;
+        CmdLootTiers.renderInto(this.ogl, data, panel, head, (shipID, count) => `https://${window.location.host}/game/index.php?page=ingame&component=fleetdispatch&cp=${this.ogl.account?.currentPlanetID || ''}&galaxy=${g}&system=${s}&position=${p}&type=${data.type}&mission=1&am${shipID}=${count}&oglmode=4&oglLazy=true`);
     }
 
     // 404 1.0.55 · barra de marcação PNA na galáxia, igual à dos Alvos:
@@ -10582,7 +10149,7 @@ class GalaxyManager extends Manager
             {
                 const params = ships.getAttribute('onclick').match(/\d+/g).map(Number);
                 div.setAttribute('data-spy-coords', `${params[1]}:${params[2]}:${params[3]}:2`);
-                div.addEventListener('click', () => sendShips(params[0], params[1], params[2], params[3], params[4], params[5]));
+                // 404 1.0.66: os valores são só leitura — reciclar é no ícone do próprio jogo (antes, clicar nos valores chamava o sendShips do jogo por API).
             }
 
             const shortValue = n => n >= 1e6 ? (n / 1e6).toFixed(n >= 1e7 ? 0 : 1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(n >= 1e4 ? 0 : 1) + 'k' : String(n);
@@ -14949,54 +14516,9 @@ class MessageManager extends Manager
             hoursSel.innerHTML = [1, 2, 3, 6, 12, 24].map(h => `<option value="${h}"${h == (o.spyDeleteHours || 3) ? ' selected' : ''}>mais de ${h} h</option>`).join('');
             hoursSel.onchange = () => { o.spyDeleteHours = parseInt(hoursSel.value); this.ogl.save?.(); };
 
-            // 404 5.4.3.115: re-espiar os alvos cujo último relatório tem mais de 6 h, do maior saque para o menor.
-            // Um clique = uma sonda enviada (como no jogo); não envia vários de uma vez.
-            const respyBtn = Util.addDom('div', { parent:bar });
-            respyBtn.style.cssText = btnCss + ';background:#1f4a3a;color:#fff';
-            this.cmdRespied = this.cmdRespied || new Set();
-            const oldTargets = () =>
-            {
-                const now = serverTime.getTime();
-                const last = {};
-                Object.values(this.messageDB || {}).forEach(m =>
-                {
-                    if(!m?.coords || m.isCounterSpy) return;
-                    const k = `${m.coords}:${m.targetTypeID == 3 ? 3 : 1}`;
-                    const t = parseInt(m.date?.server || m.age) || 0;
-                    if(!last[k] || t > last[k].t) last[k] = { t, m, k };
-                });
-                return Object.values(last).filter(x => now - x.t > 6 * 3600000 && !this.cmdRespied.has(x.k) && (x.m.msu || x.m.wave1 || 0) > 0 && !CmdPNA.checkMsg(this.ogl, x.m))
-                    .sort((a, b) => (b.m.msu || b.m.wave1 || 0) - (a.m.msu || a.m.wave1 || 0));
-            };
-            // 404 1.0.44 · o selo dizia «nenhum» com alvos de 2,31M à vista: era calculado
-            // uma só vez ao abrir, antes de a tabela estar lida, e nunca mais atualizado.
-            // Agora mostra o motivo quando não há alvos e atualiza-se depois de cada leitura.
-            const respyReason = () =>
-            {
-                const now = serverTime.getTime();
-                const all = Object.values(this.messageDB || {}).filter(m => m?.coords && !m.isCounterSpy);
-                if(!all.length) return ' — tabela ainda por ler';
-                const withLoot = all.filter(m => (m.msu || m.wave1 || 0) > 0);
-                if(!withLoot.length) return ' — sem alvos com saque';
-                const old = withLoot.filter(m => now - (parseInt(m.date?.server || m.age) || 0) > 6 * 3600000);
-                if(!old.length) return ' — nenhum relatório com mais de 6 h';
-                if(old.every(m => CmdPNA.checkMsg(this.ogl, m))) return ' — os antigos estão em PNA (🤝)';
-                if(old.every(m => this.cmdRespied.has(`${m.coords}:${m.targetTypeID == 3 ? 3 : 1}`))) return ' — já re-espiado nesta sessão';
-                return '';
-            };
-            const respyLabel = (extra) => { const n = oldTargets().length; respyBtn.textContent = n ? `👁 Re-espiar antigo > 6 h (${n})${extra || ''}` : `👁 Nenhum relatório antigo por re-espiar${respyReason()}${extra || ''}`; respyBtn.title = n ? 'Re-espiar o alvo mais antigo com saque (um de cada vez)' : 'Alvos com mais de 6 h e com saque, ainda não re-espiados nesta sessão'; };
-            this.cmdRespyRefresh = () => respyLabel();
-            respyLabel();
-            respyBtn.onclick = () =>
-            {
-                const x = oldTargets()[0];
-                if(!x) { respyLabel(); return; }
-                if(typeof (this.ogl._ui.originalSendShips || unsafeWindow.sendShips) !== 'function') { respyBtn.textContent = '👁 Nesta página o jogo não deixa espiar: usa a Galáxia'; return; }
-                const [g, s, p] = String(x.m.coords).split(':').map(Number);
-                this.ogl._ui.queueSpy([6, g, s, p, x.m.targetTypeID == 3 ? 3 : 1], x.m.playerID);
-                this.cmdRespied.add(x.k);
-                respyLabel(` · [${x.m.coords}] na fila`);
-            };
+            // 404 1.0.66: o botão «Re-espiar antigo > 6 h» saiu — re-espiar era envio por
+            // API (fila de espionagem). Re-espiar faz-se no olho de cada linha, que abre
+            // o Envio de Frota do jogo já apontado ao alvo.
 
             // 404 5.4.3.117: apagar TODOS os relatórios de espionagem (2 toques para confirmar). Os dados do simulador ficam guardados.
             const allBtn = Util.addDom('div', { parent:bar, class:'tooltip', title:'Apagar todos os relatórios de espionagem', child:'<span class="material-icons" style="font-size:18px!important;vertical-align:middle">delete_sweep</span> Apagar tudo' });
@@ -15315,7 +14837,7 @@ class MessageManager extends Manager
                 // 404 5.4.3.196: Alvo e Espiar na mesma linha (antes o Espiar ficava empilhado e deixava espaço vazio)
                 const sep = document.createElement('span'); sep.textContent = '👁 Espiar'; sep.style.cssText = 'font-weight:800;color:#4ade80;font-size:11px;margin:0 2px 0 10px;padding-left:10px;border-left:1px solid rgba(148,163,184,.3)';
                 const ar = row('⭐ Alvo', '#fb923c', [suggBtn, suggInfo, suggGo, suggRec], true);
-                [sep, respyBtn, allPages].forEach(el => { if(el != sep) el.style.padding = '5px 9px'; ar.appendChild(el); });
+                [sep, allPages].forEach(el => { if(el != sep) el.style.padding = '5px 9px'; ar.appendChild(el); });
                 row('🔍 Filtrar', '#38bdf8', [...toggles, defSel, minSel, note], true);
                 // 404 1.0.44 · a limpeza é UM menu «Limpar» (antes eram 4 botões + caixote
                 // espalhados, o vermelho ao lado dos filtros, numa linha própria): as ações
@@ -15572,11 +15094,8 @@ class MessageManager extends Manager
                 if(dom.querySelector('.icon_apikey') && message.api) dom.querySelector('.icon_apikey').setAttribute('data-api-code', message.api);
             }
 
-            // clean counter spies
-            if(this.ogl.db.options.autoCleanCounterSpies && message.playerID == this.ogl.account.id)
-            {
-                this.deleteList.push(message.id);
-            }
+            // 404 1.0.66: as contra-espionagens já não se apagam sozinhas (a opção
+            // autoCleanCounterSpies ficou sem efeito; a limpeza manual continua).
 
             // 404 1.0.28: só um relatório COMPLETO fica em cache. Um incompleto (saque
             // desconhecido, ou msu/wave1 NaN guardado pela 1.0.27) é relido quando a mensagem
@@ -16255,7 +15774,7 @@ class MessageManager extends Manager
             if((rulesState & 2) > 0) message.highlighted = true;
             else message.highlighted = false;
 
-            if(!isOutdated && message.ignored && !message.highlighted && (this.ogl.db.options.autoCleanReports || forceClean))
+            if(!isOutdated && message.ignored && !message.highlighted && forceClean) // 404 1.0.66: só a limpeza MANUAL (forceClean) apaga; a automática (autoCleanReports) saiu
             {
                 this.deleteList.push(message.id);
             }
@@ -16394,39 +15913,25 @@ class MessageManager extends Manager
             //if(message.fleetValue != 0) fleet.style.background = 'linear-gradient(192deg, #622a2a, #3c1717 70%)';
             //if(message.defValue != 0) def.style.background = 'linear-gradient(192deg, #622a2a, #3c1717 70%)';
 
-            // update message content actions
-            if(messageDom && !message.isCounterSpy && (!message.ignored || !this.ogl.db.options.autoCleanReports))
-            {
-
-            }
-
             // next target (when you press enter)
             if(!this.nextTarget && !pna && message.fleetValue == 0 && message.defValue == 0 && !message.isAttacked && !message.ignored)
             {
                 this.nextTarget = message;
             }
 
-            for(let i=1; i<7; i++)
+            // 404 1.0.66 · as vagas são o componente partilhado CmdLootTiers — o mesmo
+            // painel da Galáxia (grelha alinhada; cada célula abre o Envio de Frota já
+            // preenchido com essa nave e essa quantidade; enviar é no ecrã do jogo).
+            // Em PNA não se renderiza painel nenhum (e o menu «…» nem tem a entrada).
+            if(!pna)
             {
-                const currentLoot = message['wave'+i];
-                const subLine = Util.addDom('div', { parent:more, child:`<div>${Util.formatToUnits(currentLoot)}</div>` });
-
-                this.ogl.fretShips.forEach(shipID =>
+                const ltData = CmdLootTiers.buildFromMessage(this.ogl, message, bonusCargo);
+                if(ltData)
                 {
-                    const shipsCount = this.ogl._fleet.shipsForResources(shipID, currentLoot * bonusCargo);
-
-                    Util.addDom('a',
-                    {
-                        class:`ogl_icon ogl_${shipID}`,
-                        parent:subLine,
-                        child:shipsCount.toLocaleString('de-DE') || '0',
-                        href:`https://${window.location.host}/game/index.php?page=ingame&component=fleetdispatch&cp=${this.ogl.account?.currentPlanetID || ''}&galaxy=${coords[0]}&system=${coords[1]}&position=${coords[2]}&type=${message.targetTypeID}&mission=1&am${shipID}=${shipsCount}&oglmode=4&oglLazy=true`
-                    });
-                });
+                    more.classList.add('dk_lootTierPanel');
+                    CmdLootTiers.renderInto(this.ogl, ltData, more, '💰 Saque por vagas · o envio abre preenchido — quem envia és tu', (shipID, count) => `https://${window.location.host}/game/index.php?page=ingame&component=fleetdispatch&cp=${this.ogl.account?.currentPlanetID || ''}&galaxy=${coords[0]}&system=${coords[1]}&position=${coords[2]}&type=${message.targetTypeID}&mission=1&am${shipID}=${count}&oglmode=4&oglLazy=true`);
+                }
             }
-
-            // 404 1.0.48 · PNA: os envios por vaga (dentro do detalhe) também ficam bloqueados
-            if(pna) more.querySelectorAll('a').forEach(a => CmdPNA.blockEl(a));
 
             // 404 1.0.44 · o «…» passa a ser um menu (antes abria logo o detalhe das vagas):
             // ficam lá o detalhe e o envio para o PTRE; à vista ficam só espiar/atacar/simular/apagar
@@ -16447,7 +15952,7 @@ class MessageManager extends Manager
                 if(!pnaByAlly && (pnaAlly.tag || pnaAlly.id)) rowMenuItem(`🤝 Marcar PNA — aliança ${pnaAlly.tag ? '[' + pnaAlly.tag + ']' : pnaAlly.id}`, () => { CmdPNA.addAlly(this.ogl, pnaAlly.tag || pnaAlly.id); if(pnaAlly.tag && pnaAlly.id) CmdPNA.addAlly(this.ogl, pnaAlly.id); this.ogl.save(); this.loadSpyTable(); });
                 if(pnaByPlayer || pnaByAlly) rowMenuItem('🤝 Tirar do PNA', () => { if(pnaByPlayer) CmdPNA.removePlayer(this.ogl, message.playerName); if(pnaByAlly) { CmdPNA.removeAlly(this.ogl, pnaAlly.tag); CmdPNA.removeAlly(this.ogl, pnaAlly.id); } this.ogl.save(); this.loadSpyTable(); });
             }
-            const wavesItem = rowMenuItem('Ver saque por vaga', () => more.classList.toggle('ogl_hidden'));
+            const wavesItem = !pna ? rowMenuItem('Ver saque por vaga', () => more.classList.toggle('ogl_hidden')) : null; // 404 1.0.66 · em PNA não há entrada de vagas
             if(this.ogl.ptreKey) rowMenuItem('Enviar este relatório para o PTRE', () => this.ogl.PTRE.postSpyReport(message.api));
             if(!MessageManager.cmdRowMenuDoc) { MessageManager.cmdRowMenuDoc = true; document.addEventListener('click', ev => { if(!ev.target.closest?.('.ogl_rowMenuWrap')) document.querySelectorAll('.ogl_rowMenu').forEach(m => m.style.display = 'none'); }); }
             const moreBtn = Util.addDom('div',
@@ -16456,7 +15961,7 @@ class MessageManager extends Manager
                 title:'Mais ações',
                 parent:actions,
                 child:'more_horiz',
-                onclick:ev => { ev.stopPropagation(); const open = rowMenu.style.display !== 'none'; document.querySelectorAll('.ogl_rowMenu').forEach(m => m.style.display = 'none'); if(!open) { wavesItem.textContent = more.classList.contains('ogl_hidden') ? 'Ver saque por vaga' : 'Esconder saque por vaga'; const r = actions.getBoundingClientRect(); const flip = r.bottom + 160 > window.innerHeight; rowMenu.style.top = flip ? 'auto' : 'calc(100% + 4px)'; rowMenu.style.bottom = flip ? 'calc(100% + 4px)' : 'auto'; rowMenu.style.display = 'block'; } }
+                onclick:ev => { ev.stopPropagation(); const open = rowMenu.style.display !== 'none'; document.querySelectorAll('.ogl_rowMenu').forEach(m => m.style.display = 'none'); if(!open) { if(wavesItem) wavesItem.textContent = more.classList.contains('ogl_hidden') ? 'Ver saque por vaga' : 'Esconder saque por vaga'; const r = actions.getBoundingClientRect(); const flip = r.bottom + 160 > window.innerHeight; rowMenu.style.top = flip ? 'auto' : 'calc(100% + 4px)'; rowMenu.style.bottom = flip ? 'calc(100% + 4px)' : 'auto'; rowMenu.style.display = 'block'; } }
             });
 
             const attackBtn = Util.addDom('a',
@@ -16496,16 +16001,9 @@ class MessageManager extends Manager
                         event.preventDefault();
                         event.stopPropagation();
                         if(pna) { CmdPNA.notice(); return; } // 404 1.0.48 · em PNA não se re-espia
-                        // passa pela fila: 3 a 4 s entre jogadores diferentes
-                        if(typeof (this.ogl._ui.originalSendShips || unsafeWindow.sendShips) !== 'function')
-                        {
-                            respy.textContent = 'block';
-                            respy.title = 'Nesta página o jogo não deixa espiar: usa a Galáxia';
-                            return;
-                        }
-                        this.ogl._ui.queueSpy([6, parseInt(coords[0]), parseInt(coords[1]), parseInt(coords[2]), parseInt(message.targetTypeID) || 1], message.playerID);
-                        respy.classList.add('ogl_sent');
-                        respy.textContent = 'check';
+                        // 404 1.0.66: sem fila nem envio por API — abre o Envio de Frota do
+                        // jogo já apontado ao alvo; enviar é um clique teu no ecrã do jogo.
+                        window.location.href = `https://${window.location.host}/game/index.php?page=ingame&component=fleetdispatch&cp=${this.ogl.account?.currentPlanetID || ''}&galaxy=${coords[0]}&system=${coords[1]}&position=${coords[2]}&type=${parseInt(message.targetTypeID) || 1}`;
                     }
                 });
                 actions.insertBefore(respy, actions.firstChild);
@@ -16828,18 +16326,28 @@ class MessageManager extends Manager
             });
         }
 
+        // 404 1.0.66 · expedição = resultado/descoberta (globalTypeID 41/61) ou
+        // combate de encontro de expedição (piratas/aliens na posição 16,
+        // globalTypeID 25/48 — os mesmos que o statify conta como 'expe').
+        const isExpeditionMessage = message.globalTypeID == 41 || message.globalTypeID == 61
+            || ((message.globalTypeID == 25 || message.globalTypeID == 48) && (message.coords || '0:0:0').split(':')[2] == '16');
+
         if(gains.metal + gains.crystal + gains.deut == 0)
         {
             Util.addDom('div', { class:`ogl_icon`, child:'-', parent:recap });
         }
-        else if(message.resultType !== 'cargo')
+        else if(message.resultType !== 'cargo' && !isExpeditionMessage)
         {
             // 5.5.0.043: ganho total convertido em MSU (a unidade comum do script)
             // 404 1.0.29: transportes (resultType 'cargo' — a frota entrega os bens no
             // planeta/lua de destino, rawCargo) NÃO mostram o "= X MSU": um transporte
             // não é um ganho, é só recursos a mudar de um planeta/lua próprio para outro.
-            // O MSU fica só onde há ganho real: expedições, reciclagem ('debris') e
-            // ataques ('raid'/combate). Os ícones dos recursos entregues continuam.
+            // 404 1.0.66: as expedições também NÃO — nem o resultado/descoberta, nem o
+            // combate de encontro (posição 16). O MSU por mensagem fica só na
+            // reciclagem ('debris') e nos ataques ('raid'/combate). A contagem das
+            // expedições continua igual por dentro (statify) e alimenta os agregados:
+            // Central, Resumo do dia, estatísticas e médias. Os ícones dos recursos
+            // e das naves encontradas continuam a mostrar-se.
             const msuGain = Util.getMSU(gains.metal || 0, gains.crystal || 0, gains.deut || 0, this.ogl.db.options.msu || '3:2:1');
             Util.addDom('div', { class:'ogl_icon', style:'font-weight:800;color:#fb923c', child:`= ${Util.formatToUnits(msuGain, false, true)} MSU`, parent:recap });
         }
@@ -18927,33 +18435,10 @@ class ShortcutManager extends Manager
             this.add('galaxyRight', () => { submitOnKey('ArrowRight');return false; });
             this.add('galaxyReload', () => { submitForm();return false; });
             this.add('galaxySpySystem', () => { document.querySelector('.spysystemlink').click();return false; });
-            // 404 5.4.3.126: não deixar as descobertas em massa ocupar os espaços das expedições e dos raids
-            this.add('discovery', () =>
-            {
-                const reserve = this.ogl.db.options.discoveryReserve ?? 10;
-                const m = (document.querySelector('#galaxycomponent, #galaxyContent')?.innerText || '').match(/slots usadas:\s*(\d+)\s*\/\s*(\d+)/i);
-                if(m && reserve > 0 && (+m[2] - +m[1]) <= reserve)
-                {
-                    unsafeWindow.fadeBox?.(`404: só ${+m[2] - +m[1]} espaços de frota livres — guardo ${reserve} para expedições e raids (muda no 🧬 Otimizador › Descobertas).`, true);
-                    return;
-                }
-                sendSystemDiscoveryMission();
-            });
         }
-        else if(this.ogl.page == 'movement')
-        {
-            Util.addDom('div', {class:'ogl_separator', parent:this.shortcutDiv});
-
-            this.add('backFirstFleet', () =>
-            {
-                document.querySelector('#movementcomponent .reversal a[data-key-color="orange"]') && document.querySelector('#movementcomponent .reversal a[data-key-color="orange"]').click();
-            }, false, 'orange');
-
-            this.add('backLastFleet', () =>
-            {
-                document.querySelector('#movementcomponent .reversal a[data-key-color="violet"]') && document.querySelector('#movementcomponent .reversal a[data-key-color="violet"]').click();
-            }, false, 'violet');
-        }
+        // 404 1.0.66: a página de movimentos já não tem atalhos — «recolher a primeira/
+        // última frota» clicava nos links de recolha por ti (clique automático); recolher
+        // faz-se nos links do próprio jogo.
 
         // 404 5.5.0.024: modo simples de expedições (pedido de um colega): só L + Enter na página da frota
         if(this.ogl.page == 'fleetdispatch' && this.ogl.db.options.expeditionSimpleKeys)
@@ -25543,7 +25028,7 @@ const CmdLF =
             ${xp.map(x => `<tr><td>${this.raceName[x.race]}</td><td>${x.lvl}</td><td>${Util.formatNumber(x.xp)} / ${Util.formatNumber(x.need)}</td><td>${x.lvl >= 100 ? 'máximo' : Util.formatNumber(x.need - x.xp)}</td></tr>`).join('')}</table></div>
             <div class="dk_lfCard"><b>📊 Descobertas nos últimos dias</b>${disc.length ? `<table class="dk_lfT"><tr><th>Dia</th><th>Enviadas</th><th>Resultados</th></tr>${disc.map(x => `<tr><td>${x.k}</td><td>${x.d.count || 0}</td><td>${Object.entries(x.d.occurence || {}).map(([k, v]) => `${k}: ${v}`).join(' · ')}</td></tr>`).join('')}</table>` : '<p class="dk_lfNote">Ainda sem registos: aparecem depois de abrires as mensagens de Expedições/Descobertas.</p>'}</div>
             <div class="dk_lfCard"><b>🚦 Espaços de frota</b> ${s.fleetMax ? `${s.fleetUsed}/${s.fleetMax} em uso · expedições ${s.expUsed}/${s.expMax}` : ''}
-            <p class="dk_lfNote">O atalho de descobertas em massa do 404 não envia se ficarem menos de <b>${ogl.db.options.discoveryReserve ?? 10}</b> espaços livres (para expedições e raids). <span class="ogl_button dk_lfRes" style="padding:3px 8px;cursor:pointer">mudar</span></p></div>`;
+            <p class="dk_lfNote">O atalho de descobertas em massa foi removido na 1.0.66: o 404 não envia missões sozinho — as descobertas fazem-se nos ecrãs do jogo, com os teus cliques.</p></div>`;
     },
 
     render_msu(ogl, data, A, f)
@@ -30894,16 +30379,130 @@ const CmdLootTiers =
             return { wave:wave, share:pct * Math.pow(1 - pct, i), counts:counts };
         });
         return { type:type, time:intel.time, ageMs:ageMs, ageText:this.ageText(ageMs), stale:ageMs > 12 * 3600000, res:intel.res, pct:pct, bonusCargo:bonusCargo, ships:ships, rows:rows };
+    },
+
+    // 404 1.0.66 · os mesmos dados a partir de uma mensagem da tabela de
+    // espionagem (as vagas já vêm calculadas no relatório; o bonusCargo é o
+    // da própria tabela) — um só componente para a Galáxia e para a tabela.
+    buildFromMessage(ogl, message, bonusCargo)
+    {
+        const waves = [];
+        for(let i = 1; i <= 6; i++) waves.push(parseInt(message?.['wave' + i]) || 0);
+        if(!(waves[0] > 0)) return null;
+        const pct = Math.min(1, Math.max(0, (parseFloat(message?.loot) || 0) / 100));
+        const ships = (ogl?.fretShips || [202, 203, 209, 219]).slice();
+        const rows = waves.map((wave, i) =>
+        {
+            const counts = {};
+            ships.forEach(id => { const cap = this.capacity(ogl, id); counts[id] = cap ? Math.ceil(wave * (bonusCargo || 1) / cap) : null; });
+            return { wave:wave, share:pct * Math.pow(1 - pct, i), counts:counts };
+        });
+        return { type:(parseInt(message?.targetTypeID) || 1) == 3 ? 3 : 1, ships:ships, rows:rows };
+    },
+
+    // CSS partilhado do painel (Galáxia e tabela de espionagem): grelha
+    // estrita — etiqueta da vaga, valor, e uma coluna fixa por nave com o
+    // ícone como cabeçalho; contagens alinhadas à direita, linhas uniformes.
+    css()
+    {
+        if(this._cssDone) return;
+        this._cssDone = true;
+        GM_addStyle(`
+            .dk_lootTierPanel{background:#0f172a;border:1px solid rgba(56,189,248,.45);border-radius:8px;padding:6px 10px;margin:2px 4px 6px;font-size:11px;color:#e2e8f0;box-shadow:0 8px 24px rgba(0,0,0,.45)}
+            .dk_lootTierPanel .dk_ltHead{color:#7dd3fc;font-weight:700;margin-bottom:4px}
+            .dk_lootTierPanel .dk_ltGrid{display:grid;column-gap:10px;row-gap:2px;align-items:center}
+            .dk_lootTierPanel .dk_ltHShip{text-align:center;line-height:0}
+            .dk_lootTierPanel .dk_ltWave{color:#94a3b8;white-space:nowrap}
+            .dk_lootTierPanel .dk_ltAmt{color:#fdba74;font-weight:800;white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums}
+            .dk_lootTierPanel .dk_ltCell{display:block;text-align:right;font-variant-numeric:tabular-nums;color:#e2e8f0;text-decoration:none;padding:1px 4px;border-radius:4px;white-space:nowrap}
+            .dk_lootTierPanel a.dk_ltCell{cursor:pointer}
+            .dk_lootTierPanel a.dk_ltCell:hover{background:rgba(251,146,60,.18)}
+            .dk_lootTierPanel .dk_ltNone{color:#64748b;cursor:default}
+        `);
+    },
+
+    // Renderiza o painel (cabeçalho + grelha) dentro de `panel` (um elemento
+    // .dk_lootTierPanel). linkFor(shipID, count) devolve o href do envio já
+    // preenchido, ou null para células sem link. NADA se envia daqui: os
+    // links abrem o Envio de Frota do jogo e quem carrega em Enviar é o jogador.
+    renderInto(ogl, data, panel, head, linkFor)
+    {
+        this.css();
+        if(head) Util.addDom('div', { class:'dk_ltHead', parent:panel, child:head });
+        const grid = Util.addDom('div', { class:'dk_ltGrid', parent:panel });
+        grid.style.gridTemplateColumns = `minmax(88px,auto) minmax(72px,auto) repeat(${data.ships.length}, minmax(62px,1fr))`;
+        Util.addDom('span', { parent:grid });
+        Util.addDom('span', { parent:grid });
+        data.ships.forEach(id =>
+        {
+            const h = Util.addDom('span', { class:'dk_ltHShip', parent:grid });
+            Util.addDom('span', { class:`ogl_icon ogl_${id}`, parent:h });
+        });
+        data.rows.forEach((r, i) =>
+        {
+            const share = r.share * 100;
+            const shareTxt = (share >= 10 ? Math.round(share) : Math.round(share * 10) / 10).toString().replace('.', ',');
+            Util.addDom('span', { class:'dk_ltWave', parent:grid, child:`Vaga ${i + 1} · ${shareTxt}%` });
+            Util.addDom('span', { class:'dk_ltAmt', parent:grid, child:Util.formatToUnits(r.wave, false, false, true) });
+            data.ships.forEach(id =>
+            {
+                const count = r.counts[id];
+                if(count === null || count === undefined)
+                {
+                    const cell = Util.addDom('span', { class:'dk_ltCell dk_ltNone', parent:grid, child:'—' });
+                    cell.title = 'Capacidade desconhecida — abre o Envio de Frota uma vez para o jogo a mostrar';
+                    return;
+                }
+                const href = linkFor ? linkFor(id, count) : null;
+                if(href) Util.addDom('a', { class:'dk_ltCell', parent:grid, child:Util.formatNumber(count), href:href, title:`Abrir o envio já preenchido com esta quantidade — enviar é no ecrã do jogo` });
+                else Util.addDom('span', { class:'dk_ltCell', parent:grid, child:Util.formatNumber(count) });
+            });
+        });
     }
 };
 
+// =====================================================================================
+// 404 COMMAND 1.0.66 · 🛑 SEM ENVIOS AUTOMÁTICOS + painel de vagas direito e
+// seleccionável + sem MSU individual nas expedições
+//  Decisão do Ricardo (11.12.2026 03:26): «o jogo não pode ser jogado
+//  sozinho nem mexer sozinho, senão levo ban» — cada envio de frota/missão
+//  é um clique DELE nos ecrãs do jogo. REMOVIDO: sendNextMiniFleet e a fila
+//  de mini-frotas (com a intercepção $.ajaxSetup de action=miniFleet e a
+//  trava de shipsendingDone); a fila de espionagem do 404 (installSpyQueue/
+//  queueSpy/processSpyQueue e o relógio de pendentes spyPending) — os
+//  ícones de espiar e o olho de re-espiar abrem o Envio de Frota do jogo já
+//  apontado ao alvo; os botões de lote «Re-espiar 10» e «Re-espiar antigo
+//  > 6 h»; FleetManager.updateSystemSpy (o link do jogo volta a ser do
+//  jogo); o clique-API nos valores do campo de destroços da galáxia; os
+//  atalhos backFirstFleet/backLastFleet (clicavam nas recolhas) e o atalho
+//  discovery (sendSystemDiscoveryMission); e a EXECUÇÃO automática da
+//  limpeza de mensagens (autoCleanReports/autoCleanCounterSpies forçadas
+//  a false e sem gatilhos — a limpeza manual continua). O ramo ajaxSuccess
+//  de miniFleet fica só como contabilidade das respostas aos envios que o
+//  próprio jogo fez. FICA: pré-preencher (saque, simulador, recicladores,
+//  fleetsave), CmdShare/PTRE, notificações do telemóvel, PNA, CmdSim.
+//  Painel de vagas (pedidos das 03:31, teste da 2.0.16): grelha estrita
+//  partilhada CmdLootTiers.renderInto (colunas fixas, ícone da nave como
+//  cabeçalho, contagens à direita) na Galáxia e na tabela de espionagem
+//  (menu «…» → «Ver saque por vaga», via buildFromMessage — os mesmos
+//  números); cada célula com capacidade conhecida é um link para o Envio
+//  de Frota já preenchido com essa nave e essa quantidade (missão de
+//  ataque, origem = planeta actual); células «—» inertes; em PNA não há
+//  painel nem entrada no menu. Item D (03:38): as mensagens individuais
+//  de expedição deixam de mostrar o «= X MSU» (summarize) — a contagem
+//  interna (statify/CmdGains) fica intacta e alimenta os agregados.
+// =====================================================================================
 const CmdVersion =
 {
     LOG:
     [
-        { v:'2.0.16', date:'11/12/2026', changes:
+        { v:'2.0.17', date:'11/12/2026', changes:
         [
-            '🌌💰 NOVO — a vista da Galáxia mostra agora a tabela de saque por vagas nos planetas de que tens relatório de espionagem guardado: é a mesma tabela que o OGLight mostra, agora no 404. Na linha da galáxia aparece um selo 💰; ao tocar, abres as 6 vagas de saque, com quantas naves de cada tipo de carga precisas para carregar cada uma, contadas com a capacidade real das tuas naves. Planetas em PNA mostram só o selo 🤝, sem tabela. Se a capacidade de uma nave for desconhecida, a célula mostra «—» em vez de um número errado.',
+            '🛑 SEGURANÇA — saíram os envios automáticos herdados do OGLight: a espionagem em lote («Re-espiar 10» e afins) enviava as sondas sozinha, pela API do jogo; agora cada espiar ou atacar abre o Envio de Frota do próprio jogo já preenchido, e quem carrega em Enviar és tu — o 404 já não envia nada sozinho. Saíram também os atalhos que clicavam por ti (recolher a primeira/última frota, descobertas na Galáxia) e a limpeza automática de relatórios (a limpeza manual continua). O painel de saque por vagas ficou direito: grelha alinhada, cada célula abre o envio já preenchido com essa quantidade, e as vagas também estão no menu «…» da tabela de espionagem («Ver saque por vaga»). E as mensagens de expedição já não mostram o selo «= MSU»: o MSU das expedições conta só na Central, no Resumo do dia e nas estatísticas.',
+        ] },
+        { v:'1.0.66', date:'11/12/2026', changes:
+        [
+            '🛑 SEM ENVIOS AUTOMÁTICOS — decisão do Ricardo: o 404 nunca mais envia frotas nem missões por API, nem clica por ti. SAIU: a fila de mini-frotas e a fila de espionagem (os ícones de espiar dos painéis do 404 abrem agora o Envio de Frota do jogo já apontado ao alvo — quem carrega em Enviar és tu); os botões de lote «Re-espiar 10» e «Re-espiar antigo > 6 h»; os atalhos de recolher a primeira/última frota e o de descobertas em massa na Galáxia; o «espiar sistema» intercetado (o link volta a ser só do jogo); e a limpeza automática de relatórios e contra-espionagens — o 404 nunca mais apaga mensagens sozinho (a limpeza manual, com a tua confirmação, continua). FICA tudo o que é pré-preencher: clique no saque, «Preencher» do simulador, «Preparar recicladores», fleetsave. E o painel de saque por vagas ficou direito: grelha alinhada com as contagens à direita, e cada célula abre o envio já preenchido com essa nave e essa quantidade — na Galáxia e no menu «…» da tabela de espionagem, no mesmo painel. E as mensagens de expedição já não mostram o «= X MSU» individual (nem os encontros com piratas/aliens): a contagem continua por dentro e aparece nos totais da Central, do Resumo do dia e das estatísticas — MSU por mensagem fica só na reciclagem e nos ataques.',
         ] },
         { v:'1.0.65', date:'11/12/2026', changes:
         [
