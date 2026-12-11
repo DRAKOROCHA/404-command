@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.12
+// @version         2.0.13
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND: PNA, cartões compactos, setas exteriores e atalhos de frota corrigidos · 1.0.44 (simplificação do painel de espionagem + lembrete «por reciclar» do simulador; 1.0.43 intacta)
@@ -22438,6 +22438,21 @@ class EmpireManager extends Manager
         this.ogl.db.lfBonuses.ResourcesExpedition = { bonus:(json.data.expedition?.ResultBooster?.totalBonus.ResultBooster || 0) * 100 };
         this.ogl.db.lfBonuses.MiscImprovedCrawler = { bonus:(json.data.misc?.buggyBonus?.totalBonus?.resBonus || 0) * 100 }
 
+        // 404 1.0.62 · o speciesBonuses é do planeta actual: guarda também um
+        // instantâneo destes bónus com a chave desse planeta, para o CmdSim
+        // poder usar os bónus DA ORIGEM (lfFor/myBonus) em vez de aplicar a
+        // fotografia do último planeta lido a todas as origens.
+        try
+        {
+            const pid = document.querySelector('head meta[name="ogame-planet-id"]')?.getAttribute('content');
+            if(pid)
+            {
+                this.ogl.db.lfBonusesByPlanet = this.ogl.db.lfBonusesByPlanet || {};
+                this.ogl.db.lfBonusesByPlanet[pid] = JSON.parse(JSON.stringify(this.ogl.db.lfBonuses));
+            }
+        }
+        catch(e) {}
+
         /*ResourcesExpedition: {bonus: 91.84}
         ResourcesExpeditionDM: {bonus: 12.18}
         ResourcesExpeditionFound: {bonus: 41.61}*/
@@ -23652,10 +23667,19 @@ const CmdSim =
         [109, 110, 111].forEach(id => t[id] += extra);
         return t;
     },
-    myBonus(ogl)
+    // 404 1.0.62 · bónus LF efectivos para uma origem: o instantâneo guardado
+    // desse planeta (updateLFBonuses → db.lfBonusesByPlanet), se existir;
+    // senão, o instantâneo global de sempre — nunca inventa nem apaga bónus.
+    lfFor(ogl, originID)
     {
+        if(originID != null && ogl.db.lfBonusesByPlanet && ogl.db.lfBonusesByPlanet[originID]) return ogl.db.lfBonusesByPlanet[originID];
+        return ogl.db.lfBonuses || {};
+    },
+    myBonus(ogl, originID)
+    {
+        const src = this.lfFor(ogl, originID);
         const b = {};
-        Object.keys(this.U).forEach(id => { const x = ogl.db.lfBonuses?.[id] || {}; b[id] = { armor:x.armor || 0, shield:x.shield || 0, weapon:x.weapon || 0 }; });
+        Object.keys(this.U).forEach(id => { const x = src[id] || {}; b[id] = { armor:x.armor || 0, shield:x.shield || 0, weapon:x.weapon || 0 }; });
         return b;
     },
     // estatísticas de combate de cada tipo: casco, escudo, ataque (técnicas +10%/nível, bónus LF em % somados)
@@ -23773,12 +23797,19 @@ const CmdSim =
     // 1.0.36: devolve também a distribuição (vitórias/empates/derrotas, pior caso, P90,
     // rondas máx. e histograma) e a recolha automática das Ceifeiras (até 25% dos
     // destroços, só contra jogadores — contra piratas/alienígenas não há recolha)
-    evaluate(ctx, fleet, runs, cap)
+    evaluate(ctx, fleet, runs, cap, confirm)
     {
         const { def, aStats, dStats } = ctx;
         let wins = 0, draws = 0, losses = 0, lossMSU = 0, debrisMSU = 0, lootMSU = 0, defLossMSU = 0, defMSU = 0, rounds = 0, debrisRaw = 0, reaperMSU = 0, reaperRaw = 0;
         const lostShips = {}, lostMax = {}, lossArr = [], roundsArr = [], roundsDist = {};
         const msu = (m, c, d) => Util.getMSU(m, c, d, ctx.ratio);
+        // 404 1.0.62 · na confirmação recolhe-se o lucro líquido de CADA corrida
+        // (para o limite prudente de rankKey). O deutério da viagem é
+        // determinista, por isso se calcula já — antes vivia depois do ciclo,
+        // com exactamente o mesmo valor.
+        const fuel = this.fuel(ctx, fleet);
+        const fuelMSU = msu(0, 0, fuel);
+        const netArr = confirm ? [] : null;
         for(let r = 0; r < runs; r++)
         {
             const b = this.battle(fleet, def, aStats, dStats, cap);
@@ -23811,25 +23842,34 @@ const CmdSim =
                 dm += u[0] * lost * ctx.debris; dc += u[1] * lost * ctx.debris;
                 defLossMSU += msu(u[0] * lost, u[1] * lost, u[2] * lost); // naves do defensor destruídas
             });
-            debrisMSU += msu(dm, dc, 0);
+            const runDebrisMSU = msu(dm, dc, 0);
+            debrisMSU += runDebrisMSU;
             // 1.0.36 · Ceifeiras: até 25% do campo de destroços, limitado pela carga das
             // sobreviventes (a fórmula exata por Ceifeira não é documentada no jogo — ver
             // relatório; o resto do campo fica para os recicladores)
             const fieldRaw = dm + dc;
             const takeRaw = Math.min(0.25 * fieldRaw, reaperLeft * (ctx.capacity[218] || this.U[218][5]));
+            let runReaperMSU = 0;
             if(takeRaw > 0)
             {
                 const mPart = fieldRaw > 0 ? dm / fieldRaw : 0;
-                reaperMSU += msu(takeRaw * mPart, takeRaw * (1 - mPart), 0);
+                runReaperMSU = msu(takeRaw * mPart, takeRaw * (1 - mPart), 0);
+                reaperMSU += runReaperMSU;
                 reaperRaw += takeRaw;
             }
             debrisRaw += fieldRaw - takeRaw;
+            let runLootMSU = 0;
             if(b.win)
             {
-                lootMSU += ctx.lootMSU * Math.min(1, capLeft / Math.max(1, ctx.lootRaw));
+                runLootMSU = ctx.lootMSU * Math.min(1, capLeft / Math.max(1, ctx.lootRaw));
+                lootMSU += runLootMSU;
+            }
+            if(netArr)
+            {
+                const runRecFuelMSU = ctx.countDebris ? this.recPlan(ctx, { fieldRaw, reaperRaw:takeRaw, fieldMSU:runDebrisMSU, reaperMSU:runReaperMSU }).fuelMSU : 0;
+                netArr.push(runLootMSU + (ctx.countDebris ? runDebrisMSU - runRecFuelMSU : 0) - runLoss - fuelMSU);
             }
         }
-        const fuel = this.fuel(ctx, fleet);
         const srt = [...lossArr].sort((a, b) => a - b);
         const p90 = a => a.length ? a[Math.min(a.length - 1, Math.floor(0.9 * a.length))] : 0;
         const [winLo, winHi] = this.wilson(wins, runs);
@@ -23858,6 +23898,16 @@ const CmdSim =
         res.recFuelDeut = plan.fuelDeut;
         res.recFuelMSU = plan.fuelMSU;
         res.net = res.lootMSU + (ctx.countDebris ? res.debrisMSU - res.recFuelMSU : 0) - res.lossMSU - res.fuelMSU;
+        // 404 1.0.62 · limite prudente do lucro: média dos lucros por corrida
+        // menos 1,96 × o erro-padrão. Só existe nas avaliações de confirmação;
+        // o cartão continua a mostrar a média (res.net) — o prudentNet só ordena.
+        if(netArr && netArr.length)
+        {
+            const n = netArr.length;
+            const mean = netArr.reduce((t, v) => t + v, 0) / n;
+            const sd = n > 1 ? Math.sqrt(netArr.reduce((t, v) => t + (v - mean) * (v - mean), 0) / (n - 1)) : 0;
+            res.prudentNet = mean - 1.96 * (sd / Math.sqrt(n));
+        }
         return res;
     },
 
@@ -23959,9 +24009,9 @@ const CmdSim =
         if(defEmpty || !combat.length)
         {
             const f = withCargo({});
-            if(Object.keys(f).length) results.push(this.evaluate(ctx, f, 10, 4000));
+            if(Object.keys(f).length) results.push(this.evaluate(ctx, f, 10, 4000, true)); // 1.0.62: sem defensor, estas 10 corridas SÃO a avaliação final (prudentNet com n=10)
             const ff = withCargo({}, 1, true);
-            if(Object.keys(ff).length && this.fleetKey(ff) != this.fleetKey(f)) results.push(this.evaluate(ctx, ff, 10, 4000));
+            if(Object.keys(ff).length && this.fleetKey(ff) != this.fleetKey(f)) results.push(this.evaluate(ctx, ff, 10, 4000, true));
             return this.rank(results);
         }
 
@@ -24027,22 +24077,22 @@ const CmdSim =
         {
             if(onProgress) onProgress(0.85 + 0.15 * (i + 1) / best.length, 'a confirmar as melhores');
             await tick();
-            const e = this.evaluate(ctx, best[i].fleet, 30, 20000); // 1.0.36: confirmação com 30 corridas (20 davam um intervalo de ±10% na taxa de vitórias)
+            const e = this.evaluate(ctx, best[i].fleet, 30, 20000, true); // 1.0.36: confirmação com 30 corridas (20 davam um intervalo de ±10% na taxa de vitórias); 1.0.62: recolhe os lucros por corrida (prudentNet)
             e.doctrine = best[i].doctrine;
             final.push(e);
         }
         return this.rank(final);
     },
     fleetKey(f) { return Object.entries(f || {}).filter(([k, n]) => n > 0).sort((a, b) => a[0] - b[0]).map(([k, n]) => `${k}:${Math.ceil(n)}`).join(','); },
-    // 404 5.4.3.168: duas sugestões — 💰 melhor ROI (mais lucro líquido) e ⚡ mais rápida (menos tempo de viagem, com lucro)
+    // 404 5.4.3.168: duas sugestões — 💰 maior lucro (líquido) e ⚡ mais rápida (menos tempo de viagem, com lucro); 1.0.62: a escolha ordena pelo limite prudente (rankKey), não pela média crua
     pick(ctx, list)
     {
         const ok = list.filter(e => e.winRate >= 0.95);
         const good = ok.filter(e => e.net > 0);
         const pool = good.length ? good : ok;
         if(!pool.length) return { roi:null, fast:null };
-        const roi = pool.slice().sort((a, b) => b.net - a.net)[0];
-        const fast = pool.slice().sort((a, b) => this.flightTime(ctx, a.fleet) - this.flightTime(ctx, b.fleet) || b.net - a.net)[0];
+        const roi = pool.slice().sort((a, b) => this.rankKey(b) - this.rankKey(a))[0];
+        const fast = pool.slice().sort((a, b) => this.flightTime(ctx, a.fleet) - this.flightTime(ctx, b.fleet) || this.rankKey(b) - this.rankKey(a))[0];
         return { roi, fast:this.flightTime(ctx, fast.fleet) < this.flightTime(ctx, roi.fleet) ? fast : roi };
     },
     hm(t) { return `${Math.floor(t / 3600)}h ${String(Math.floor(t % 3600 / 60)).padStart(2, '0')}m`; },
@@ -24051,14 +24101,18 @@ const CmdSim =
     {
         const f = n => Util.formatToUnits(Math.round(n || 0));
         if(!roi) return '';
-        if(!fast || fast.e === roi.e) return this.render(ogl, roi.ctx, [roi.e], coords, type, `💰⚡ Melhor ROI e mais rápida${roiLabel ? ' · ' + roiLabel : ''}`, true);
+        if(!fast || fast.e === roi.e) return this.render(ogl, roi.ctx, [roi.e], coords, type, `💰⚡ Maior lucro e mais rápida${roiLabel ? ' · ' + roiLabel : ''}`, true);
         const tR = this.flightTime(roi.ctx, roi.e.fleet), tF = this.flightTime(fast.ctx, fast.e.fleet);
-        return this.render(ogl, roi.ctx, [roi.e], coords, type, `💰 Melhor ROI (mais lucro)${roiLabel ? ' · ' + roiLabel : ''}`, true)
+        return this.render(ogl, roi.ctx, [roi.e], coords, type, `💰 Maior lucro${roiLabel ? ' · ' + roiLabel : ''}`, true)
             + this.render(ogl, fast.ctx, [fast.e], coords, type, `⚡ Mais rápida · chega ${this.hm(Math.max(0, tR - tF))} antes · ${f(roi.e.net - fast.e.net)} MSU menos lucro${fastLabel ? ' · ' + fastLabel : ''}`, true);
     },
+    // 404 1.0.62 · chave de ordenação: nas confirmadas, o limite prudente do
+    // lucro (prudentNet = média − 1,96 × erro-padrão das corridas); sem
+    // confirmação (fase de procura), a média de sempre — tratamento intacto.
+    rankKey(e) { return e && e.prudentNet !== undefined ? e.prudentNet : (e ? e.net : 0); },
     rank(list)
     {
-        const ok = list.filter(e => e.winRate >= 0.95).sort((a, b) => b.net - a.net);
+        const ok = list.filter(e => e.winRate >= 0.95).sort((a, b) => this.rankKey(b) - this.rankKey(a));
         const bad = list.filter(e => e.winRate < 0.95).sort((a, b) => b.winRate - a.winRate || b.net - a.net);
         return [...ok, ...bad];
     },
@@ -24066,14 +24120,14 @@ const CmdSim =
     // 404 1.0.50 · dados reais das naves (capacidade com Hiperespaço + bónus LF,
     // velocidade e consumo): UMA construção só, usada pelo contexto do simulador
     // e pelo recFuelFrom do lembrete — antes vivia dentro de context().
-    shipMaps(ogl)
+    shipMaps(ogl, lfSrc)
     {
         const myT = this.myTechs(ogl);
         const capacity = {}, shipSpeed = {}, shipFuel = {};
         Object.keys(this.U).forEach(id =>
         {
             const u = this.U[id];
-            capacity[id] = ogl.db.shipsCapacity?.[id] || Math.round((u[5] || 0) * (1 + 0.05 * (myT[114] || 0)) * (1 + (ogl.db.lfBonuses?.[id]?.cargo || 0) / 100));
+            capacity[id] = ogl.db.shipsCapacity?.[id] || Math.round((u[5] || 0) * (1 + 0.05 * (myT[114] || 0)) * (1 + ((lfSrc || ogl.db.lfBonuses)?.[id]?.cargo || 0) / 100)); // 404 1.0.62: bónus de carga da origem (lfSrc), senão o global
             shipSpeed[id] = ogl.db.shipsData?.[id]?.speed || u[6] || 0;
             shipFuel[id] = ogl.db.shipsData?.[id]?.fuel ?? u[7] ?? 0;
         });
@@ -24090,13 +24144,13 @@ const CmdSim =
         [109, 110, 111].forEach(id => defT[id] = known && sim.techs[id] !== undefined ? parseInt(sim.techs[id]) || 0 : myT[id]);
         // 404 5.4.3.118: classe General (+2) e aliança Guerreiros (+1) do alvo, quando o relatório as mostra
         if(known) { const extra = (sim.cls == 2 ? 2 : 0) + (sim.allyWar ? 1 : 0); if(extra) [109, 110, 111].forEach(id => defT[id] += extra); }
-        const myB = this.myBonus(ogl);
+        const myB = this.myBonus(ogl, originID); // 404 1.0.62: bónus LF do planeta de origem
         // bónus do defensor: do relatório (pesquisa de formas de vida); sem esses dados, só Armas/Escudo/Blindagem
         const rep = this.reportBonus(sim);
         const pctB = opts.defBonus === 'mine' ? myB : opts.defBonus === 'zero' ? {} : (rep ? rep.bonus : {});
         const origin = ogl.db.myPlanets[originID] || {};
         const originCoords = origin.coords || ogl.currentPlanet?.obj?.coords;
-        const { capacity, shipSpeed, shipFuel } = this.shipMaps(ogl);
+        const { capacity, shipSpeed, shipFuel } = this.shipMaps(ogl, this.lfFor(ogl, originID));
         const ratio = ogl.db.options?.msu || '3:2:1';
         const ageH = Math.max(0, (Date.now() - (intel.time || Date.now())) / 3600000);
         const scale = opts.resScale || 1;
@@ -24640,12 +24694,12 @@ const CmdSim =
                 out.innerHTML = prefix + head + `<p>Nenhum planeta ou lua tem frota que ganhe este combate em ≥95% das simulações.${main ? ` Explicação a partir de <b>${main.label}</b>, onde tens mais frota:` : ''}</p>` + await this.why(ogl, ctx, this.availableAt(ogl, mid), prog);
                 return;
             }
-            // 404 5.4.3.168: 💰 melhor ROI (mais lucro) e ⚡ mais rápida, de qualquer planeta/lua
+            // 404 5.4.3.168: 💰 maior lucro e ⚡ mais rápida, de qualquer planeta/lua (1.0.62: ordena pelo limite prudente, rankKey)
             const prof = r.list.filter(x => x.e.net > 0);
             const pool = prof.length ? prof : r.list;
-            const roi = pool.slice().sort((a, b) => b.e.net - a.e.net)[0];
+            const roi = pool.slice().sort((a, b) => this.rankKey(b.e) - this.rankKey(a.e))[0];
             const fastC = pool.map(x => ({ x, e:x.fast && x.fast.net > 0 ? x.fast : x.e })).filter(o => o.e.net > 0 || !prof.length)
-                .sort((a, b) => this.flightTime(a.x.ctx, a.e.fleet) - this.flightTime(b.x.ctx, b.e.fleet) || b.e.net - a.e.net)[0];
+                .sort((a, b) => this.flightTime(a.x.ctx, a.e.fleet) - this.flightTime(b.x.ctx, b.e.fleet) || this.rankKey(b.e) - this.rankKey(a.e))[0];
             const fast = fastC && this.flightTime(fastC.x.ctx, fastC.e.fleet) < this.flightTime(roi.ctx, roi.e.fleet) ? { ctx:fastC.x.ctx, e:fastC.e, p:fastC.x.p } : null;
             const picks = this.renderPicks(ogl, { ctx:roi.ctx, e:roi.e }, fast ? { ctx:fast.ctx, e:fast.e } : null, coords, type, roi.p.label, fast?.p.label);
             const others = r.list.filter(x => x !== roi && (!fast || x.e !== fast.e)).slice(0, 3);
@@ -30437,9 +30491,13 @@ const CmdVersion =
 {
     LOG:
     [
-        { v:'2.0.12', date:'11/12/2026', changes:
+        { v:'2.0.13', date:'11/12/2026', changes:
         [
-            '💾🤝 A exportação das definições passa a levar o perfil completo: definições, a tua lista PNA e a chave PTRE. Assim moves a mesma configuração entre os teus aparelhos (PC de casa, portátil e telemóvel) — exportas num e importas nos outros. Ao importar, as marcações PNA que faltarem são acrescentadas e nenhuma é removida. Cada jogador faz isto com o ficheiro dele.',
+            '⚔ Simulador — três correcções: (1) o cartão da melhor frota chamava-se «Melhor ROI», mas a ordenação sempre foi por lucro — chama-se agora «Maior lucro», que é o que ele sempre fez. (2) Os teus bónus de formas de vida de combate passam a ser lidos por planeta de origem: cada planeta usa os bónus dele, em vez de uma fotografia única a servir para todos. (3) A ordem das frotas passa a usar uma estimativa prudente do lucro (o limite inferior do intervalo de confiança) em vez da média crua: uma frota com resultados aos saltos já não ganha a uma frota estável só por sorte. Os números mostrados nos cartões não mudam — muda só a ordem.',
+        ] },
+        { v:'1.0.62', date:'11/12/2026', changes:
+        [
+            '⚔ Simulador — três correcções da auditoria à «Frota ótima»: (1) o cartão da melhor frota dizia «melhor ROI», mas nunca houve rácio nenhum: a ordenação sempre foi por lucro líquido, e o cartão chama-se agora «Maior lucro». (2) Os teus bónus de formas de vida passam a ser lidos POR PLANETA DE ORIGEM: cada planeta guarda o instantâneo dos bónus dele e simular a partir desse planeta usa os bónus dele (antes, uma fotografia única — a do último planeta onde os bónus foram lidos — servia para todas as origens); um planeta sem instantâneo usa o de sempre. (3) A ordem das frotas confirmadas passa a ser prudente: em vez da média crua do lucro, ordena pelo limite inferior do intervalo (média menos a margem das 30 simulações), por isso uma frota de lucro instável já não passa à frente de outra quase igual mas segura. Os números mostrados nos cartões não mudam — muda só a ordem.',
         ] },
         { v:'1.0.61', date:'11/12/2026', changes:
         [
