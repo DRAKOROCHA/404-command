@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.11
+// @version         2.0.12
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND: PNA, cartões compactos, setas exteriores e atalhos de frota corrigidos · 1.0.44 (simplificação do painel de espionagem + lembrete «por reciclar» do simulador; 1.0.43 intacta)
@@ -30122,6 +30122,23 @@ const CmdBackup =
 // Definições › Dados: aviso «Definições recuperadas da versão anterior», Exportar
 // (texto JSON + ficheiro) e Importar (colar texto ou ficheiro), com a mesma regra de
 // não apagar escolhas. Nada é apagado nem substituído à força.
+// 404 1.0.61 · 🤝 A LISTA PNA VIAJA NA EXPORTAÇÃO (pedido do Ricardo, 11.12.2026
+// 01:30): ele joga em 3 aparelhos (PC de casa, portátil, telemóvel) e as
+// definições vivem no armazenamento de CADA browser — por isso a exportação
+// passa a incluir a lista PNA (db.pna), para um só ficheiro mover o perfil
+// completo entre aparelhos. Formato: a exportação explícita sobe para a
+// versão 2 (campo «pna» com os dois mapas players/allies, tal como estão
+// guardados); ficheiros da versão 1 (sem «pna») importam na mesma e não
+// tocam na lista. A aplicação da lista é por UNIÃO (applyPna) — a mesma
+// regra das gravações/restauros do CmdPNA: só entram as entradas que
+// faltam, nada sai, e o resultado da importação diz quantas entraram.
+// DECISÃO (instantâneo automático): fica como está — versão 1, só
+// definições+extras, SEM PNA. O instantâneo é reescrito por um temporizador
+// que só vigia as definições; uma lista PNA lá dentro ficaria desatualizada
+// e, no arranque seguinte, a união ressuscitaria marcações que o jogador
+// tivesse tirado de propósito entretanto. A lista já tem a sua própria
+// rede (união nas gravações + recuperação das cópias CmdBackup); entre
+// aparelhos viaja só pela exportação/importação explícita.
 const CmdSettingsSync =
 {
     KIND:'404-definicoes',
@@ -30151,8 +30168,15 @@ const CmdSettingsSync =
         return { options, applied, kept };
     },
     payload(options, extras) { return { kind:this.KIND, version:1, time:Date.now(), options:this.clone(options), extras:extras || {} }; },
-    exportText(options, extras) { return JSON.stringify(this.payload(options, extras), null, 2); },
-    // valida o texto de uma importação; devolve { options, extras } ou lança Error em português claro
+    // sem «pna» devolve o formato da versão 1 (o dos instantâneos); com a
+    // lista (exportação explícita) sobe para a versão 2 e inclui-a.
+    exportText(options, extras, pna)
+    {
+        const p = this.payload(options, extras);
+        if(pna) { p.version = 2; p.pna = this.clone(pna); }
+        return JSON.stringify(p, null, 2);
+    },
+    // valida o texto de uma importação; devolve { options, extras, pna, pnaSkipped } ou lança Error em português claro
     validate(text)
     {
         let p;
@@ -30164,7 +30188,28 @@ const CmdSettingsSync =
         if(Object.keys(options).length > 500) throw new Error('esse texto tem definições a mais — não parece uma exportação do 404');
         Object.entries(options).forEach(([k, v]) => { if(v !== null && !['boolean', 'number', 'string'].includes(typeof v) && (typeof v !== 'object' || Array.isArray(v))) throw new Error(`valor inválido na definição «${k}»`); });
         const extras = (p.extras && typeof p.extras === 'object' && !Array.isArray(p.extras)) ? p.extras : {};
-        return { options, extras };
+        // 404 1.0.61: secção PNA — só existe nas exportações da versão 2; nas
+        // da versão 1 não vem e a lista local fica intocada (pna = null).
+        // Validação estrita: a estrutura tem de ser a dos dois mapas
+        // guardados (chave normalizada → nome/etiqueta); dano estrutural
+        // cancela a importação inteira AQUI, na validação, antes de se tocar
+        // no que quer que seja; entradas individuais com valor que não seja
+        // texto são ignoradas e contadas (pnaSkipped), nunca aplicadas.
+        let pna = null, pnaSkipped = 0;
+        if(p.pna !== undefined && p.pna !== null)
+        {
+            if(typeof p.pna !== 'object' || Array.isArray(p.pna)) throw new Error('a secção PNA dessa exportação está danificada — importação cancelada, nada foi alterado');
+            pna = { players:{}, allies:{} };
+            for(const sub of ['players', 'allies'])
+            {
+                const raw = p.pna[sub];
+                if(raw === undefined || raw === null) continue;
+                if(typeof raw !== 'object' || Array.isArray(raw)) throw new Error('a secção PNA dessa exportação está danificada — importação cancelada, nada foi alterado');
+                if(Object.keys(raw).length > 2000) throw new Error('a lista PNA dessa exportação é demasiado grande — importação cancelada, nada foi alterado');
+                Object.entries(raw).forEach(([k, v]) => { if(typeof k === 'string' && k && typeof v === 'string' && v.trim()) pna[sub][k] = v; else pnaSkipped++; });
+            }
+        }
+        return { options, extras, pna, pnaSkipped };
     },
     extras(ogl)
     {
@@ -30183,6 +30228,50 @@ const CmdSettingsSync =
         try { if(extras.ptreTK) { localStorage.setItem('ogl-ptreTK', extras.ptreTK); if(ogl) ogl.ptreKey = extras.ptreTK; done.push('chave PTRE'); } } catch(e) {}
         try { if(extras.dkTheme !== undefined && GM_getValue('dkTheme') === undefined) { GM_setValue('dkTheme', extras.dkTheme); done.push('tema'); } } catch(e) {}
         return done;
+    },
+    // 404 1.0.61: a lista PNA tal como está guardada (os dois mapas
+    // norm→original do CmdPNA), limpa de qualquer valor que não seja texto.
+    // Devolve null se o CmdPNA não estiver disponível.
+    pnaSnapshot(ogl)
+    {
+        try
+        {
+            if(typeof CmdPNA === 'undefined' || !ogl?.db) return null;
+            const live = CmdPNA.list(ogl);
+            const clean = sub => { const o = {}; Object.entries(live[sub] || {}).forEach(([k, v]) => { if(typeof v === 'string' && v) o[k] = v; }); return o; };
+            return { players:clean('players'), allies:clean('allies') };
+        }
+        catch(e) { return null; }
+    },
+    // 404 1.0.61: aplica a lista PNA de uma importação por UNIÃO — a mesma
+    // regra das gravações e dos restauros (CmdPNA.recover): só entram as
+    // entradas que faltam na lista viva; NADA sai, por isso uma importação
+    // nunca encolhe a lista nem desfaz uma remoção deliberada feita depois
+    // da exportação. A chave de cada entrada é recalculada do valor com as
+    // regras do próprio CmdPNA (norm; nas alianças, o valor perde os [ ]
+    // como no addAlly), para a entrada importada ficar indistinguível de
+    // uma marcada à mão. Devolve quantas entraram em cada grupo.
+    applyPna(ogl, pna)
+    {
+        const added = { players:0, allies:0 };
+        if(!pna || typeof CmdPNA === 'undefined' || !ogl?.db) return added;
+        try
+        {
+            const live = CmdPNA.list(ogl);
+            const put = (sub, raw, strip) =>
+            {
+                let v = String(raw ?? '').trim();
+                if(strip) v = v.replace(/^\[|\]$/g, '');
+                if(!v) return;
+                const k = CmdPNA.norm(v);
+                if(k && !(k in live[sub])) { live[sub][k] = v; added[sub]++; }
+            };
+            Object.values(pna.players || {}).forEach(v => put('players', v, false));
+            Object.values(pna.allies || {}).forEach(v => put('allies', v, true));
+            if(added.players || added.allies) { try { ogl.save(); } catch(e) {} }
+        }
+        catch(e) { console.warn('404 definições PNA', e); }
+        return added;
     },
     readSnap(ogl)
     {
@@ -30220,6 +30309,12 @@ const CmdSettingsSync =
         // traz — antes só eram aplicados quando alguma definição mudava, e uma
         // importação com as mesmas definições perdia a chave em silêncio.
         this.applyExtras(ogl, saved.extras);
+        // 404 1.0.61: a lista PNA da fonte entra por união. Só as importações
+        // explícitas a trazem — o instantâneo e as cópias passam por aqui sem
+        // «pna» (pnaSeen = false), por isso no arranque isto é um não-evento.
+        m.pnaSeen = !!(saved && saved.pna);
+        m.pnaAdded = this.applyPna(ogl, saved ? saved.pna : null);
+        m.pnaSkipped = (saved && saved.pnaSkipped) || 0;
         return m;
     },
     importText(ogl, defaults, text)
@@ -30271,7 +30366,7 @@ const CmdSettingsSync =
             Util.addDom('span', { parent:line, class:'ogl_button', child:'OK', style:'margin-left:8px', onclick:() => { try { localStorage.removeItem(this.flagKey(ogl)); } catch(e) {} line.remove(); } });
         }
         const snap = this.readSnap(ogl);
-        Util.addDom('div', { parent:box, style:'color:#94a3b8', child:`As tuas definições ficam guardadas neste browser, fora do Tampermonkey: ao instalares uma versão nova, ela recupera-as sozinha. ${snap ? `Último instantâneo: ${new Date(snap.time).toLocaleDateString('pt-PT')} ${new Date(snap.time).toLocaleTimeString('pt-PT', { hour:'2-digit', minute:'2-digit' })}.` : 'Ainda sem instantâneo — é criado ao abrir o jogo.'} Ao importar, as definições que já escolheste nesta versão nunca são apagadas: só entram as que ainda estão por escolher.` });
+        Util.addDom('div', { parent:box, style:'color:#94a3b8', child:`As tuas definições ficam guardadas neste browser, fora do Tampermonkey: ao instalares uma versão nova, ela recupera-as sozinha. ${snap ? `Último instantâneo: ${new Date(snap.time).toLocaleDateString('pt-PT')} ${new Date(snap.time).toLocaleTimeString('pt-PT', { hour:'2-digit', minute:'2-digit' })}.` : 'Ainda sem instantâneo — é criado ao abrir o jogo.'} Ao importar, as definições que já escolheste nesta versão nunca são apagadas: só entram as que ainda estão por escolher. Para levares o perfil para outro aparelho (PC de casa, portátil, telemóvel), usa Exportar nesse aparelho e Importar neste: o ficheiro leva as definições, a lista PNA e a chave PTRE — e a lista PNA junta-se à que já cá estiver.` });
         const bar = Util.addDom('div', { parent:box, style:'display:flex;gap:8px;flex-wrap:wrap;margin-top:8px' });
         Util.addDom('span', { parent:bar, class:'ogl_button', child:'⬇ Exportar definições', onclick:() => this.exportUI(ogl) });
         Util.addDom('span', { parent:bar, class:'ogl_button', child:'⬆ Importar definições', onclick:() => this.importUI(ogl, defaults) });
@@ -30280,9 +30375,9 @@ const CmdSettingsSync =
     {
         const box = Util.addDom('div', { style:'max-width:640px;font-size:13px' });
         Util.addDom('h2', { parent:box, child:'⬇ Exportar definições' });
-        Util.addDom('p', { parent:box, style:'color:#94a3b8', child:'Copia este texto e guarda-o onde quiseres (ou descarrega o ficheiro). Inclui a chave da equipa PTRE, se estiver preenchida. Para recuperar, usa «Importar definições» nas Definições › Dados.' });
+        Util.addDom('p', { parent:box, style:'color:#94a3b8', child:'Copia este texto e guarda-o onde quiseres (ou descarrega o ficheiro). O ficheiro leva o perfil completo: as definições, a lista PNA (🤝) e a chave da equipa PTRE, se estiver preenchida. Para recuperar — neste ou noutro aparelho (PC de casa, portátil, telemóvel) — usa «Importar definições» nas Definições › Dados: a lista PNA junta-se à que já lá estiver, nunca a substitui.' });
         const ta = document.createElement('textarea');
-        ta.value = this.exportText(ogl.db.options, this.extras(ogl));
+        ta.value = this.exportText(ogl.db.options, this.extras(ogl), this.pnaSnapshot(ogl));
         ta.readOnly = true;
         ta.style.cssText = 'width:100%;height:180px;margin:8px 0;background:#0b1220;color:#e2e8f0;border:1px solid #334155;border-radius:8px;padding:8px;font:11px/1.4 monospace';
         box.appendChild(ta);
@@ -30303,7 +30398,7 @@ const CmdSettingsSync =
     {
         const box = Util.addDom('div', { style:'max-width:640px;font-size:13px' });
         Util.addDom('h2', { parent:box, child:'⬆ Importar definições' });
-        Util.addDom('p', { parent:box, style:'color:#94a3b8', child:'Cola o texto de uma exportação (ou escolhe o ficheiro). As definições que já escolheste nesta versão ficam como estão — só entram as que ainda estão no valor por omissão.' });
+        Util.addDom('p', { parent:box, style:'color:#94a3b8', child:'Cola o texto de uma exportação (ou escolhe o ficheiro). As definições que já escolheste nesta versão ficam como estão — só entram as que ainda estão no valor por omissão. Se a exportação trouxer a lista PNA, ela junta-se à tua lista atual — nunca a encolhe.' });
         const ta = document.createElement('textarea');
         ta.placeholder = 'cola aqui o texto da exportação…';
         ta.style.cssText = 'width:100%;height:160px;margin:8px 0;background:#0b1220;color:#e2e8f0;border:1px solid #334155;border-radius:8px;padding:8px;font:11px/1.4 monospace';
@@ -30316,7 +30411,7 @@ const CmdSettingsSync =
             {
                 const m = this.importText(ogl, defaults, ta.value);
                 msg.style.color = '#4ade80';
-                msg.textContent = `✅ Feito: ${m.applied.length} definição(ões) aplicada(s)${m.kept.length ? `; ${m.kept.length} mantida(s) como já tinhas escolhido` : ''}. Algumas mudanças só se veem depois de recarregar a página.`;
+                msg.textContent = `✅ Feito: ${m.applied.length} definição(ões) aplicada(s)${m.kept.length ? `; ${m.kept.length} mantida(s) como já tinhas escolhido` : ''}${m.pnaSeen ? `; PNA: +${m.pnaAdded.players} jogador(es), +${m.pnaAdded.allies} aliança(s) — juntou-se à lista que já tinhas, sem tirar ninguém${m.pnaSkipped ? `; ${m.pnaSkipped} entrada(s) PNA ignorada(s) por estarem danificadas` : ''}` : ''}. Algumas mudanças só se veem depois de recarregar a página.`;
             }
             catch(e) { msg.style.color = '#f87171'; msg.textContent = 'Erro: ' + e.message + ' — as tuas definições atuais não foram tocadas.'; }
         } });
@@ -30342,9 +30437,13 @@ const CmdVersion =
 {
     LOG:
     [
-        { v:'2.0.11', date:'10/12/2026', changes:
+        { v:'2.0.12', date:'11/12/2026', changes:
         [
-            '👀 Correção: no detalhe do Centro de Controlo dentro da página do Orion, os botões de planeamento já existiam mas estavam invisíveis — ficavam colocados por cima de um ícone de custo em vez de sobre a imagem do edifício. Agora a linha ancora na imagem do edifício e o 404 confirma que ela ficou mesmo visível; se o sítio por cima da imagem não a mostrar, a linha passa para uma fila visível no topo do detalhe. Também funciona num edifício ainda a nível 0.',
+            '💾🤝 A exportação das definições passa a levar o perfil completo: definições, a tua lista PNA e a chave PTRE. Assim moves a mesma configuração entre os teus aparelhos (PC de casa, portátil e telemóvel) — exportas num e importas nos outros. Ao importar, as marcações PNA que faltarem são acrescentadas e nenhuma é removida. Cada jogador faz isto com o ficheiro dele.',
+        ] },
+        { v:'1.0.61', date:'11/12/2026', changes:
+        [
+            '💾🤝 Exportar/Importar definições passa a levar também a tua lista PNA: um só ficheiro move o perfil completo entre os teus aparelhos (PC de casa, portátil e telemóvel) — definições, lista PNA e chave PTRE. Ao importar, a lista PNA junta-se à que já tiveres nesse aparelho (nunca a substitui nem a encolhe) e o resultado diz quantos jogadores e alianças entraram. As exportações antigas continuam a importar na mesma e não tocam na lista PNA. Cada membro da aliança faz o mesmo com o ficheiro dele.',
         ] },
         { v:'1.0.60', date:'10/12/2026', changes:
         [
