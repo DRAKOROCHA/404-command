@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.31
+// @version         2.0.32
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND (aliança 404 · Fleet Not Found, baseado no OGLight 5.4.3, MIT): expedições, amortização em MSU, alvos e espionagem, simulador, comparador da aliança e partilha diária com a folha da aliança
@@ -26977,7 +26977,7 @@ const CmdCheck =
         let order = dom; if(!order.length) try { order = JSON.parse(GM_getValue(`${ogl.DBName}_dkorder`) || '[]'); } catch(e) { order = []; }
         const all = Object.values(ogl.db.myPlanets || {}).filter(p => p.type == 'planet');
         const sorted = order.length ? order.map(id => all.find(p => String(p.id) == String(id))).filter(Boolean) : all;
-        return sorted.map((p, i) => ({ ...p, n:(document.querySelector(`#planet-${p.id} .planet-name`)?.textContent.trim() || p.name || `P${i + 1}`) })); // 5.5.0.041: nome do planeta em vez de P1, P2…
+        return sorted.map((p, i) => ({ ...p, n:(document.querySelector(`#planet-${p.id} .planet-name`)?.textContent.trim() || (() => { try { return CmdLFView.pn(ogl, p); } catch(e) { return ''; } })() || p.name || ogl.db.myPlanets?.[p.id]?.name || (p.coords ? `[${p.coords}]` : `P${i + 1}`)) })); // 2.0.32: sem a lista de planetas no ecrã (páginas de erro, loja…) usa o nome guardado ou as coordenadas, nunca «P1» — vale para qualquer jogador // 5.5.0.041: nome do planeta em vez de P1, P2…
     },
 
     // lê as caixas de produção de um documento
