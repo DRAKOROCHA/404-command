@@ -1,10 +1,10 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.21
+// @version         2.0.31
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
-// @description     404 COMMAND: PNA, cartões compactos, setas exteriores e atalhos de frota corrigidos · 1.0.44 (simplificação do painel de espionagem + lembrete «por reciclar» do simulador; 1.0.43 intacta)
+// @description     404 COMMAND (aliança 404 · Fleet Not Found, baseado no OGLight 5.4.3, MIT): expedições, amortização em MSU, alvos e espionagem, simulador, comparador da aliança e partilha diária com a folha da aliança
 // @author          404
 // @license         MIT
 // @copyright       2019, Oz (OGLight, MIT) · alterações 2026, 404 COMMAND
@@ -25,6 +25,42 @@
 // @connect         script.googleusercontent.com
 // @run-at          document-start
 // ==/UserScript==
+// =====================================================================================
+// 404 COMMAND · ÍNDICE (procura o nome para saltar para o módulo)
+// -------------------------------------------------------------------------------------
+// BASE (OGLight 5.4.3, MIT)
+//   OGLight ............ arranque, base de dados (GM), opções e páginas
+//   *Manager ........... Dom, Lang, Time, Fetch, UI, Topbar, Fleet, Galaxy, Jumpgate,
+//                        Account, Tooltip, Notification, Popup, Message, Movement,
+//                        Highscore, Shortcut, Tech, Stats, Empire
+//   Datafinder / Util / PTRE ... dados das naves, utilitários, ligação ao PTRE
+// MÓDULOS 404
+//   CmdEvolution ....... evolução da conta (instantâneos diários)
+//   CmdSim ............. simulador de combate 404 e cálculo de raids
+//   CmdLF / CmdLFView .. otimizador de forma de vida · 📋 Conta por planeta
+//   CmdDM .............. Matéria Negra, oficiais e alerta de expedições paradas
+//   CmdMsgUI ........... mensagens organizadas por tipo
+//   CmdAtk / CmdPNA .... alvos já atacados · alvos protegidos (PNA)
+//   CmdGains ........... 📊 Ganhos (tudo em MSU)
+//   CmdCheck ........... 🩺 Estado da conta (filas paradas, expedições livres, oficiais)
+//   CmdAuction ......... leiloeiro
+//   CmdExpIdle ......... tempo de espaços de expedição parados
+//   CmdDataMax ......... recolha máxima de dados da conta
+//   CmdShare ........... partilha diária com a folha da aliança
+//   CmdGalaxySweep ..... varredura da galáxia partilhada pela aliança
+//   CmdOnboard ......... tutorial do primeiro dia
+//   CmdOp18 / CmdSlotPick ... ordem de evolução de forma de vida · escolha de espaços
+//   CmdProd ............ produção · CmdNotes: 📝 notas e próximos passos
+//   CmdChatHide ........ esconder a lista de jogadores do chat
+//   CmdHub ............. Central 404 (separadores)
+//   CmdDebris .......... destroços que valem a pena na Galáxia
+//   CmdBackup / CmdSettingsSync ... cópias de segurança e sincronização das definições
+//   CmdLootTiers ....... patamares de saque e cargueiros
+//   CmdVersion ......... versão instalada e novidades
+//   CmdAlly ............ comparador da aliança e do servidor
+//   CmdBest ............ ⭐ melhor evolução nas páginas do jogo
+//   CmdOrion ........... frota sugerida para as anomalias (SAI)
+// =====================================================================================
 'use strict';
 (() => { // 404 COMMAND: âmbito próprio
 
@@ -1046,7 +1082,7 @@ class OGLight
                 expeditionFillSmall: true,
                 allyShare: false,
                 allyShareUrl: 'https://script.google.com/macros/s/AKfycbzRyG3XSc2jL-b7S1RUNxSNt7NBVTDBFFDUyA6zNQ3hZR4STaqC_rHThyEKiDl3Hg/exec',
-                galaxyShare: false, // 404 1.0.46: visto próprio da varredura da galáxia (desligado por defeito; independente do allyShare)
+                galaxyShare: true, // 404 1.0.46: varredura da galáxia · 2.0.27: ligada por defeito — as tabelas de inativos/ativos são partilhadas entre quem tem o 404 (menos leituras por jogador)
                 dkDayAuto: true, // 404 1.0.47: abrir o Resumo do dia sozinho 1×/dia (visto nas Definições; desligado = nunca abre sozinho)
                 orionWarnLithium: true, // 404 1.0.37: aviso «conversão de lítio parada» no cartão SAI
                 orionScanLimit: 0, // 404 1.0.37: limite de lítio por scan (0 = sem limite; só aviso, nada é bloqueado)
@@ -1121,6 +1157,7 @@ class OGLight
         this.dkSnapshot();
         this.db.options = Object.assign({}, dbDefaults.options, this.db.options || {});
         if(!this.db.options.allyShareUrl) this.db.options.allyShareUrl = dbDefaults.options.allyShareUrl; // 5.5.0.059: endereço da folha da aliança já incluído
+        if(!this.db.galaxyShareOnV1) { this.db.options.galaxyShare = true; this.db.galaxyShareOnV1 = 1; } // 2.0.27: liga uma vez a partilha da varredura (pode-se desligar nas Definições)
         this.db.options.keyboardActions = Object.assign({}, dbDefaults.options.keyboardActions, this.db.options.keyboardActions || {});
         // 404 1.0.66: acções de teclado removidas (recolher frotas e descobertas em massa eram envios automáticos) — limpar as chaves guardadas para a página de teclas não mostrar acções mortas.
         ['backFirstFleet', 'backLastFleet', 'discovery'].forEach(k => delete this.db.options.keyboardActions[k]);
@@ -1994,6 +2031,24 @@ class OGLight
 
                         document.querySelector('#messagescomponent').dataset.tab = tab;
                     }
+                }
+                else if(this.url.indexOf('action=miniFleet') >= 0) // 404 1.0.75: injectar a contagem de sondas, como o OGLight 5.5.0 (beforeSend do miniFleet: fleet.shipCount = fleet.shipCount || spyProbesCount)
+                {
+                    // Um sendShips de espionagem chamado por clique (o do painel, na Galáxia) sai SEM shipCount — no jogo, quem o põe é esta intercepção; sem ela o pedido vai com 0 naves e o jogo responde «Não escolheste quaisquer naves!». Injecta-se o nº configurado (spyProbesCount) SÓ em pedidos de espionagem (mission=6) que ainda não o tragam; o pedido do PRÓPRIO jogo segue intacto — não é abortado, não é posto em fila, não é reenviado por nós. Sem fila de mini-frotas, sem repetições, sem envios em fundo.
+                    try
+                    {
+                        if(typeof settings.data === 'string')
+                        {
+                            const params = new URLSearchParams(settings.data);
+                            if(params.get('mission') == '6' && !(parseInt(params.get('shipCount')) > 0))
+                            {
+                                const n = parseInt(self.db.spyProbesCount) > 0 ? parseInt(self.db.spyProbesCount) : 6;
+                                params.set('shipCount', String(n));
+                                settings.data = params.toString();
+                            }
+                        }
+                    }
+                    catch(e) {}
                 }
             }
         });
@@ -3699,7 +3754,7 @@ class LangManager extends Manager
             allyShare:"⚠ Aceito partilhar os meus dados com a aliança (1 vez por dia, a partir das 21h)",
             allyShareTT:"Envia 1 vez por dia para a folha da aliança: pontos, posição, classe, planetas e luas, raças e níveis de forma de vida, todas as investigações (combate incluído), pesquisas de expedição, produção e expedições por dia em MSU. Não envia coordenadas nem frota. Desligado = não envia nada.",
             galaxyShare:"Partilhar varredura da galáxia com a aliança",
-            galaxyShareTT:"Envia para a folha da aliança os sistemas que viste na galáxia (jogador, aliança, estado, actividade, ranking, lua, destroços) com a hora e o teu nome, no máximo 1 vez a cada 5 minutos e só o que mudou. A lista de Alvos passa a juntar os sistemas varridos por todos os que ligaram isto (só eles veem os dados da aliança). NUNCA envia relatórios de espionagem: sem recursos, frota ou defesa. Desligado = não envia nada nem vê a varredura da aliança.",
+            galaxyShareTT:"Partilha com quem tem o 404 COMMAND na tua aliança (canal próprio do script, sem folha) os sistemas que viste na galáxia (jogador, aliança, estado, actividade, ranking, lua, destroços) com a hora e o teu nome, no máximo 1 vez a cada 5 minutos e só o que mudou. A lista de Alvos passa a juntar os sistemas varridos por todos os que ligaram isto (só eles veem os dados da aliança). NUNCA envia relatórios de espionagem: sem recursos, frota ou defesa. Desligado = não envia nada nem vê a varredura da aliança.",
             pnaList:"🤝 PNA — Pacto de Não Agressão",
             pnaListTT:"Jogadores e alianças com quem tens um Pacto de Não Agressão: nos painéis do 404 (Alvos e tabela de espionagem) ficam com o selo «🤝 PNA» e é impossível espiar ou atacar a partir daí — ícones de espionagem, re-espiar, espadas, clique no saque, «Sugerir alvo»/«melhor alvo» e a Fila de raids ignoram-nos. Os botões do próprio jogo não são afetados.",
             dkDayAuto:"Abrir o Resumo do dia automaticamente",
@@ -3728,7 +3783,7 @@ class LangManager extends Manager
             spyPlanet:"Espiar este planeta",
             spyMoon:"Espiar esta lua",
             resourceLimiter:"Descontar os recursos definidos no limitador do perfil",
-            fleetLimiter:"Limitador de frota",
+            fleetLimiterShip:"Descontar as naves definidas no limitador do perfil",
             forceKeepCapacity:"Manter capacidade no planeta para mover os recursos (tem prioridade sobre os limitadores)",
             forceIgnoreFood:"Ignorar comida (tem prioridade sobre os limitadores)",
             resetStats:"Apagar estatísticas",
@@ -3888,7 +3943,7 @@ class LangManager extends Manager
             spyPlanet:"Espionner cette planète",
             spyMoon:"Espionner cette lune",
             resourceLimiter:"Soustraire le montant de ressources indiqué dans le limiteur",
-            fleetLimiter:"Soustraire le nombre de vaisseaux indiqué dans le limiteur",
+            fleetLimiterShip:"Soustraire le nombre de vaisseaux indiqué dans le limiteur",
             forceKeepCapacity:"Garder assez de capacité sur la planète pour bouger les ressources (a la priorité sur le limiteur)",
             forceIgnoreFood:"Ignorer la nourriture (a la priorité sur le limiteur)",
             resetStats:"Réinitialiser stats",
@@ -4012,7 +4067,7 @@ class LangManager extends Manager
             spyPlanet:"Spioniere diesen Planeten",
             spyMoon:"Spioniere diesen Mond",
             resourceLimiter:"Subtrahiere Anzahl der Ressourcen die im Profilmaximalwert definiert sind.",
-            fleetLimiter:"Subtrahiere Anzahl der Schiffe die im Profilmaximalwert definiert sind.",
+            fleetLimiterShip:"Subtrahiere Anzahl der Schiffe die im Profilmaximalwert definiert sind.",
             forceKeepCapacity:"Genügend Ladekapazität zurückhalten, um Rohstoffe zu transportieren (hat Priorität über definierten Grenzwerten)",
             forceIgnoreFood:"Ignoriere Nahrung (hat Priorität über definierten Grenzwerten)",
             resetStats:"Setze Statistik zurück",
@@ -4122,7 +4177,7 @@ class LangManager extends Manager
             spyPlanet:"Κατασκοπεία αυτού του πλανήτη",
             spyMoon:"Κατασκοπεία αυτού του φεγγαριού",
             resourceLimiter:"Αφαιρέστε το ποσό των πόρων που ορίζονται στον περιοριστή ",
-            fleetLimiter:"Αφαιρέστε τον αριθμό των πλοίων που ορίζεται στον περιοριστή ",
+            fleetLimiterShip:"Αφαιρέστε τον αριθμό των πλοίων που ορίζεται στον περιοριστή ",
             forceKeepCapacity:"Διατηρήστε αρκετή ποσότητα στον πλανήτη σας για να μεταφέρετε τους πόρους σας(has priority over limiters)",
             forceIgnoreFood:"Αγνόησε την τροφή (has priority over limiters)",
             resetStats:"Επαναφορά στατιστικών",
@@ -5168,7 +5223,7 @@ class UIManager extends Manager
                 {
                     if(ogame?.messages?.getCurrentMessageTab() == 20)
                     {
-                        ogl.cache.reports = {};
+                        unsafeWindow.ogl.cache.reports = {};
                     }
                 }
             });
@@ -5750,6 +5805,10 @@ class UIManager extends Manager
         const [g, s, p] = Array.isArray(coords) ? coords : coords.split(':');
         const coordStr = `${g}:${s}:${p}`;
         const isSendShipsMode = playerID !== undefined;
+        // 404 1.0.75: o envio directo SÓ na página da Galáxia — o sendShips do jogo também EXISTE nas Mensagens (é global), e na 1.0.74 o ramo era escolhido por ele existir: nas Mensagens o clique não fazia nada (nem enviava, nem navegava). A decisão passa a ser pela PÁGINA, como no OGLight: directo só na Galáxia; em qualquer outra página, navega para o Envio de Frota.
+        const directSpy = isSendShipsMode && this.ogl.page == 'galaxy';
+        // nº de sondas configurado (db.spyProbesCount, sincronizado do settingsProbeCount do jogo ao ver a galáxia; 6 por omissão) — vai como 6.º argumento do sendShips, como nos botões do próprio jogo, e a intercepção do miniFleet (ajaxSetup) volta a injectá-lo se o pedido sair sem ele.
+        const probeCount = parseInt(this.ogl.db.spyProbesCount) > 0 ? parseInt(this.ogl.db.spyProbesCount) : 6;
 
         if(isSendShipsMode)
         {
@@ -5769,8 +5828,10 @@ class UIManager extends Manager
                 'data-spy-coords': `${coordStr}:${typeNum}`,
                 child: childIcon,
                 parent:parent,
-                // 404 1.0.66: espiar abre sempre o Envio de Frota do jogo já apontado ao alvo (antes, com jogador conhecido, ia para a fila de espionagem, que enviava por API — removida).
-                onclick: () => window.location.href = `https://${window.location.host}/game/index.php?page=ingame&component=fleetdispatch&cp=${this.ogl?.account?.currentPlanetID || ''}&galaxy=${g}&system=${s}&position=${p}&type=${typeNum}`
+                // 404 1.0.75: como o OGLight 5.5.0 tolerado — SÓ na Galáxia e com jogador conhecido, o clique chama o sendShips DO JOGO com o nº de sondas (1 clique do utilizador = 1 alvo); em qualquer outra página (Mensagens incluídas), ou sem jogador, abre o Envio de Frota apontado ao alvo (sem cp, sem missão — a URL do OGLight). Sem fila, sem lote, sem envios em fundo: a fila de espionagem removida na 1.0.66 NÃO volta. (Na 1.0.74 o clique chamava o sendShips SEM contagem de sondas — o pedido saía com 0 naves: «Não escolheste quaisquer naves!» — porque a peça que injectava a contagem no pedido miniFleet tinha saído na 1.0.66.)
+                onclick: directSpy
+                    ? () => { if(typeof unsafeWindow.sendShips === 'function') unsafeWindow.sendShips(6, g, s, p, typeNum, probeCount); else window.location.href = `https://${window.location.host}/game/index.php?page=ingame&component=fleetdispatch&galaxy=${g}&system=${s}&position=${p}&type=${typeNum}`; }
+                    : () => window.location.href = `https://${window.location.host}/game/index.php?page=ingame&component=fleetdispatch&galaxy=${g}&system=${s}&position=${p}&type=${typeNum}`
             }
 
             if(isSendShipsMode) iconProps.title = this.loca(titleKey);
@@ -6074,7 +6135,7 @@ class TopbarManager extends Manager
             // 404 1.0.30: leitura da completude dos dados por baixo do botão de envio
             if(opt == 'allyShare') { try { const st = Util.addDom('div', { parent:currentContainer, style:'margin:2px 8px 8px;padding:6px 10px;border-radius:8px;background:rgba(255,255,255,.05);color:#94a3b8;font-size:11px;line-height:1.5;cursor:pointer', title:'Carregar para atualizar a leitura', onclick:(e, el) => { try { el.textContent = CmdDataMax.statusLine(this.ogl); } catch(err) {} } }); st.textContent = CmdDataMax.statusLine(this.ogl); } catch(e) {} }
             // 404 1.0.46: botão e leitura da varredura da galáxia (a seguir ao visto próprio)
-            if(opt == 'galaxyShare') Util.addDom('div', { parent:currentContainer, child:'🔭 Enviar varredura agora (testar) · o automático é 1×/5 min, só o que mudou', style:'cursor:pointer;margin:4px 8px 8px;padding:6px 10px;border-radius:8px;background:#0ea5e9;color:#fff;font-weight:700;text-align:center', onclick:() => CmdGalaxySweep.send(this.ogl, true) });
+            if(opt == 'galaxyShare') Util.addDom('div', { parent:currentContainer, child:'🔭 Enviar varredura agora (testar) · o automático é 1×/15 min, só o que mudou', style:'cursor:pointer;margin:4px 8px 8px;padding:6px 10px;border-radius:8px;background:#0ea5e9;color:#fff;font-weight:700;text-align:center', onclick:() => CmdGalaxySweep.send(this.ogl, true) });
             if(opt == 'galaxyShare') { try { const st = Util.addDom('div', { parent:currentContainer, style:'margin:2px 8px 8px;padding:6px 10px;border-radius:8px;background:rgba(255,255,255,.05);color:#94a3b8;font-size:11px;line-height:1.5;cursor:pointer', title:'Carregar para atualizar a leitura', onclick:(e, el) => { try { el.textContent = CmdGalaxySweep.statusLine(this.ogl); } catch(err) {} } }); st.textContent = CmdGalaxySweep.statusLine(this.ogl); } catch(e) {} }
             // 404 1.0.48: gestão da lista PNA na sua própria secção
             if(opt == 'pnaList') { try { CmdPNA.settingsUI(this.ogl, currentContainer); } catch(e) {} }
@@ -7008,6 +7069,16 @@ class TopbarManager extends Manager
         const attacks = (this.ogl.db.sentFleets || []).filter(f => f.coords == entry.coords && String(f.mission) == '1');
         let flying = attacks.some(f => f.arrival > now);
         try { if(!flying && CmdAtk.has(this.ogl, entry.coords)) flying = true; } catch(e) {} // 404 5.4.3.141: também ataques vistos nos movimentos de frota
+        // 404 1.0.75: leitura DIRECTA do cache de movimentos que o próprio painel mantém (forma real do MovementManager.check: mission string, isBack, from.anotherPlayer, to.coords, arrivalTime em ms) — um ataque teu a caminho conta mesmo que o sentFleets (só regista envios deste aparelho) e a loja do CmdAtk (actualizada por um tick de fundo que o modo seguro desliga) ainda não o tenham. Era esta a falha ao vivo da 1.0.74: as três fontes indirectas vazias → flying=false → «tirar atacados» a 0.
+        try
+        {
+            if(!flying)
+            {
+                const mv = Object.values(this.ogl.cache?.movements || {}).flat();
+                flying = mv.some(m => m && !m.isBack && !m.from?.anotherPlayer && ['1', '2', '9'].includes(String(m.mission)) && m.to?.coords == entry.coords && (m.arrivalTime || 0) > now);
+            }
+        }
+        catch(e) {}
         const lastHit = attacks.filter(f => f.arrival <= now).reduce((a, f) => Math.max(a, f.arrival), 0);
         const hitBetween = report.prev && attacks.some(f => f.arrival > report.prev.time && f.arrival <= report.time);
         const clearedByOther = !!(report.prev?.res && report.res < report.prev.res * 0.6 && !hitBetween);
@@ -7150,6 +7221,137 @@ class TopbarManager extends Manager
     {
         if(data) this._actives = data;
         try { GM_setValue(`${this.ogl.DBName}_actives`, JSON.stringify(this._actives || {})); } catch(error) {}
+    }
+
+    // 404 1.0.79 · espiado mas ainda sem relatório no painel: o relatório de uma
+    // sonda lançada SÓ entra nos dados do script quando as Mensagens do jogo são
+    // abertas (é lá que o Message.readMessagesData o lê e o recordSpyIntel o
+    // guarda) — quem espia do painel e não passa pelas Mensagens ficava com o
+    // alvo «por espiar» para sempre, mesmo com o relatório já no jogo. Os
+    // pendentes são a verdade intermédia, guardados em db.spyPending com a
+    // mesma chave do spyIntel («coords:1» planeta / «coords:3» lua); um
+    // pendente fica satisfeito quando existe um relatório dessa chave com a
+    // hora da chegada (±2 min), e expira ao fim de 24 h sem relatório (sondas
+    // destruídas não geram relatório de espionagem).
+    // 1.0.79: o pendente NASCE NO CLIQUE no ícone do painel (spyPendingClick) —
+    // a detecção só-pela-cache-de-movimentos da 1.0.78 falhou ao vivo (a cache
+    // estava vazia no contexto do painel e o «⏳ pendente» nunca apareceu). A
+    // cache continua a ser lida, mas como CONFIRMAÇÃO: confirma as intenções
+    // de clique e cria pendentes de lançamentos feitos fora do painel (outro
+    // separador/aparelho), como na 1.0.78.
+    spyPendingScan(now)
+    {
+        const db = this.ogl.db;
+        const pend = db.spyPending = db.spyPending || {};
+        const intelDB = db.spyIntel || {};
+        let changed = false;
+        const satisfied = key => { const p = pend[key], it = intelDB[key]; return !!(p && it && (it.time || 0) >= (p.eta || 0) - 120000); };
+        Object.keys(pend).forEach(key =>
+        {
+            const p = pend[key];
+            // intenção (clique que navegou para o Envio de Frota) sem sonda vista em 10 min: expira; pendente confirmado: 24 h, como na 1.0.78
+            const limit = p.intent ? 10 * 60000 : 24 * 3600000;
+            if(satisfied(key) || now - (p.at || 0) > limit) { delete pend[key]; changed = true; }
+        });
+        try
+        {
+            const mv = Object.values(this.ogl.cache?.movements || {}).flat();
+            mv.forEach(m =>
+            {
+                if(!m || String(m.mission) != '6') return;
+                if(!m.isBack && !m.from?.anotherPlayer && m.to?.anotherPlayer)
+                {
+                    // sonda minha a caminho do alvo: pendente com a hora de chegada
+                    const key = `${m.to.coords}:${m.to.isMoon ? 3 : 1}`;
+                    const eta = m.arrivalTime || now;
+                    if(!pend[key]) { pend[key] = { at:now, eta }; changed = true; }
+                    else if(pend[key].intent) { delete pend[key].intent; pend[key].eta = eta; changed = true; } // a intenção do clique confirma-se: a sonda existe mesmo
+                    else if(eta != pend[key].eta) { pend[key].eta = eta; changed = true; }
+                }
+                else if(m.isBack && m.from?.anotherPlayer)
+                {
+                    // sonda minha de VOLTA desse alvo: a sonda já lá foi — se o
+                    // lançamento não foi visto (outro separador/aparelho), o
+                    // pendente nasce já vencido e a junção é tentada já
+                    const key = `${m.from.coords}:${m.from.isMoon ? 3 : 1}`;
+                    if(!pend[key]) { pend[key] = { at:now, eta:now }; changed = true; }
+                    else if(pend[key].intent) { delete pend[key].intent; changed = true; } // intenção confirmada pela volta da sonda (já lá foi)
+                }
+            });
+        }
+        catch(e) {}
+        Object.keys(pend).forEach(key => { if(satisfied(key)) { delete pend[key]; changed = true; } });
+        if(changed) { try { this.ogl.save?.(); } catch(e) {} }
+        return pend;
+    }
+
+    // o pendente (ainda não satisfeito) mais recente de um alvo do painel, ou null;
+    // intenções por confirmar NÃO contam — quem clicou pode nem ter enviado
+    spyPendingFor(entry, pend)
+    {
+        const intelDB = this.ogl.db.spyIntel || {};
+        let best = null;
+        [1, 3].forEach(type =>
+        {
+            const p = pend?.[`${entry.coords}:${type}`];
+            if(!p || p.intent) return;
+            const it = intelDB[`${entry.coords}:${type}`];
+            if(it && (it.time || 0) >= (p.eta || 0) - 120000) return; // esse relatório já chegou
+            if(!best || (p.at || 0) > (best.at || 0)) best = { ...p, type };
+        });
+        return best;
+    }
+
+    // 404 1.0.79 · registo do pendente NO MOMENTO DO CLIQUE num ícone de
+    // espionagem do painel (o gancho está no fim de cada linha de
+    // renderInactiveFloat e só ACRESCENTA um ouvinte — o que o clique envia
+    // ou para onde navega não muda). direct=true: o clique enviou as sondas
+    // (envio directo na Galáxia) → pendente real já, com eta = hora do clique
+    // (a chegada é segundos depois; o relatório que entrar com a hora do
+    // clique, ±2 min, satisfaz). direct=false: o clique navegou para o Envio
+    // de Frota → fica só uma INTENÇÃO invisível, que o spyPendingScan
+    // confirma se vir uma sonda minha para este alvo, e expira em 10 min.
+    spyPendingClick(coords, type, direct, now)
+    {
+        const db = this.ogl.db;
+        const pend = db.spyPending = db.spyPending || {};
+        const key = `${coords}:${type == 3 ? 3 : 1}`;
+        if(direct) pend[key] = { at:now, eta:now, clicked:true };
+        else if(!pend[key] || pend[key].intent) pend[key] = { at:now, eta:now, intent:true };
+        try { this.ogl.save?.(); } catch(e) {}
+        return pend[key];
+    }
+
+    // 404 1.0.79 · vista «👁 só espiados»: o universo COMPLETO dos alvos com
+    // relatório — a queixa «as espiagens não aparecem todas» era, na maioria
+    // dos casos, o limite de 150 linhas do painel: com a ordenação por
+    // distância, os espiados longe da origem (1:227, 1:375, galáxia 2…)
+    // ficavam para lá do corte, e um alvo ATIVO espiado nem sequer vive no
+    // separador dos Inativos. Esta lista junta as DUAS listas (inativos +
+    // ativos, cada entrada marcada em _src) e ainda as coordenadas que só
+    // existem no spyIntel (relatório sem linha em lista nenhuma, _src
+    // 'intel'), e devolve só quem tem relatório ou pendente confirmado.
+    spiedViewEntries(now, origin)
+    {
+        const toObj = coords => { const c = String(coords || '0:0:0').split(':').map(Number); return { galaxy:c[0], system:c[1], position:c[2] }; };
+        const byCoords = {};
+        try { Object.values(CmdGalaxySweep.merged(this.ogl, this.loadActives(), true, now)).forEach(e => { byCoords[e.coords] = { ...e, _src:'active' }; }); } catch(e) {}
+        try { Object.values(CmdGalaxySweep.merged(this.ogl, this.ogl.db.inactives || {}, false, now)).forEach(e => { byCoords[e.coords] = { ...e, _src:'inactive' }; }); } catch(e) {}
+        const intelDB = this.ogl.db.spyIntel || {};
+        Object.keys(intelDB).forEach(key =>
+        {
+            const coords = key.slice(0, key.lastIndexOf(':'));
+            const rep = intelDB[key];
+            if(!rep) return;
+            const cur = byCoords[coords];
+            if(cur && cur._src != 'intel') return;
+            if(!cur || (rep.time || 0) > (cur._repTime || 0))
+                byCoords[coords] = { coords, name:rep.sim?.player || cur?.name || '?', status:rep.sim?.status || '', seen:rep.time || 0, mid:intelDB[`${coords}:3`] ? 0 : -1, _src:'intel', _repTime:rep.time || 0 };
+        });
+        const pend = this.spyPendingScan(now);
+        return Object.values(byCoords)
+            .map(e => { const en = this.withSpyIntel({ ...e, dist:Util.getDistance(this.ogl, origin, toObj(e.coords)) }, now); en.pending = this.spyPendingFor(en, pend); en._src = e._src; return en; })
+            .filter(e => e.intel || e.pending);
     }
 
     renderInactiveFloat()
@@ -7349,14 +7551,14 @@ class TopbarManager extends Manager
         }
 
         this.ogl.db.inactives = this.ogl.db.inactives || {};
-        this.ogl.db.inactivesFilter = this.ogl.db.inactivesFilter || { maxAge:7, moonOnly:false, hideNoob:true, longOnly:false };
+        this.ogl.db.inactivesFilter = this.ogl.db.inactivesFilter || { maxAge:7, moonOnly:false, hideNoob:true, longOnly:false, hideHit:false };
         this.ogl.db.inactivesFloat = this.ogl.db.inactivesFloat || { open:false, side:'left' };
 
         const state = this.ogl.db.inactivesFloat;
         // 404 5.4.3.119: dois modos — inativos (azul) e ativos sem férias (caça, vermelho)
         state.mode = state.mode == 'active' ? 'active' : 'inactive';
         const hunter = state.mode == 'active';
-        this.ogl.db.activesFilter = this.ogl.db.activesFilter || { maxAge:0, moonOnly:false, hideNoob:true, fleetOnly:false, sortBy:'dist' };
+        this.ogl.db.activesFilter = this.ogl.db.activesFilter || { maxAge:0, moonOnly:false, hideNoob:true, fleetOnly:false, sortBy:'dist', hideHit:false };
         const db = hunter ? this.loadActives() : this.ogl.db.inactives;
         const filter = hunter ? this.ogl.db.activesFilter : this.ogl.db.inactivesFilter;
         const saveDB = () => { if(hunter) this.saveActives(); };
@@ -7364,6 +7566,23 @@ class TopbarManager extends Manager
         const pnaOf = e => CmdPNA.check(this.ogl, e.name, e.allyTag, e.ally); // 404 1.0.48 · PNA (nome ou aliança, sem maiúsculas)
         prot.players = prot.players || {}; prot.allies = prot.allies || {};
         const now = serverTime.getTime();
+        // 404 1.0.77 · os dados do painel passam a ser os mesmos em qualquer página: ao vivo (12.12.2026) a Galáxia mostrava 19 espiados e as Mensagens 22, para os mesmos alvos — o withSpyIntel só lê o db.spyIntel em memória, e os relatórios mais recentes viviam na loja de mensagens guardada e no DB gravado, que só as Mensagens (ao serem lidas) e o simulador passavam para o spyIntel. Antes de construir as linhas, o painel faz a mesma junção que o CmdSim.syncIntel já fazia (DB gravado + mensagens guardadas → recordSpyIntel): só dados que o script já guarda, SEM rede e SEM ler mensagens por sua iniciativa. Trava de 30 s para não repetir a junção a cada redesenho.
+        if(!this._intelSyncAt || now - this._intelSyncAt > 30000) { this._intelSyncAt = now; try { CmdSim.syncIntel(this.ogl); } catch(e) {} }
+        // 404 1.0.78 · pendentes de espionagem (ver spyPendingScan): com um
+        // relatório devido, a junção repete-se SEM a trava de 30 s — é ela que
+        // apanha o relatório quando ele entretanto entrou nos dados guardados
+        // (Mensagens abertas noutro separador, ou neste entretanto). E o painel
+        // acorda sozinho na hora de chegada da sonda (e tenta outra vez 1 min
+        // depois, até 3 vezes) para juntar e redesenhar sem o utilizador mexer.
+        const pend = this.spyPendingScan(now);
+        const pendDue = Object.values(pend).some(p => !p.intent && (p.eta || 0) <= now); // 404 1.0.79: intenções por confirmar não disparam junções
+        if(pendDue && now - (this._pendSyncAt || 0) > 15000)
+        {
+            this._pendSyncAt = now; this._intelSyncAt = now;
+            try { CmdSim.syncIntel(this.ogl); } catch(e) {}
+            this.spyPendingScan(now); // limpa os que a junção acabou de satisfazer
+        }
+        if(!pendDue && !Object.keys(pend).length) this._pendRetries = 0;
         // 404 1.0.46 · varredura da galáxia em aliança: junta as linhas da aliança às
         // locais (por coordenada ganha o instantâneo mais fresco); sem o visto, só local
         const sweepMerged = CmdGalaxySweep.merged(this.ogl, db, hunter, now);
@@ -7389,22 +7608,61 @@ class TopbarManager extends Manager
         };
         const sortBy = sorters[filter.sortBy] ? filter.sortBy : 'dist';
 
-        const hitHidden = this.ogl.db.inactivesHitHidden = this.ogl.db.inactivesHitHidden || {};
-        Object.keys(hitHidden).forEach(c => { if(!(hitHidden[c]?.until > now)) delete hitHidden[c]; });
-        const entries = Object.values(sweepMerged)
-            .filter(e => !filter.maxAge || now - (e.seen || 0) <= filter.maxAge * 86400000)
+        // 404 1.0.74: predicado ÚNICO do «⚔ tirar atacados» — ataque teu a caminho, ou ataque teu na última hora (o mesmo que a contagem antiga contava). A contagem (N) e o filtro usam este predicado sobre o MESMO conjunto (entriesPre), por isso o (N) é exactamente o número de linhas que o interruptor tira.
+        const isHit = e => !!(e.intel && (e.intel.flying || (e.intel.lastHit && now - e.intel.lastHit <= 3600000)));
+        // 404 2.0.29 · defesa e frota parametrizáveis: «≤ X» ou «≥ X» (valor em recursos, como as colunas). Com o filtro ligado,
+        // alvos sem relatório ou com defesa/frota escondida (não visível com as sondas enviadas) ficam de fora — não se sabe o valor.
+        const numOk = (val, op, lim) => { if(!op || !(lim >= 0)) return true; if(!(val >= 0)) return false; return op == 'max' ? val <= lim : val >= lim; };
+        const rangeOk = e => numOk(e.intel ? e.intel.def : -1, filter.defOp, filter.defVal) && numOk(e.intel ? e.intel.fleet : -1, filter.fleetOp, filter.fleetVal);
+        const entriesPre = Object.values(sweepMerged)
             .filter(e => !filter.longOnly || e.status == 'I')
             .filter(e => !filter.moonOnly || e.mid > -1)
             .filter(e => !filter.hideNoob || !e.noob)
-            .map(e => this.withSpyIntel({ ...e, dist:Util.getDistance(this.ogl, origin, toObj(e.coords)) }, now))
+            .map(e => { const en = this.withSpyIntel({ ...e, dist:Util.getDistance(this.ogl, origin, toObj(e.coords)) }, now); en.pending = this.spyPendingFor(en, pend); return en; })
+            // 404 1.0.77 · o período mede a idade do RELATÓRIO nos alvos espiados e há quanto tempo o alvo foi visto/importado nos por espiar — antes media sempre o «visto» (varredura/API), e um relatório de 4 dias ficava no «último dia» se o alvo tivesse sido varrido há pouco (falha vista ao vivo a 12.12.2026). O contador «X de Y» sai desta mesma lista, por isso fica consistente com o que se vê.
+            .filter(e => !filter.maxAge || now - (e.intel ? (e.intel.time || 0) : Math.max(e.seen || 0, e.pending?.at || 0)) <= filter.maxAge * 86400000) // 404 1.0.78: um alvo espiado agora (pendente) não cai do período por ter sido VISTO há muito — a idade que conta é a da espiagem
             .filter(e => !filter.safeOnly || e.intel?.safe)
             .filter(e => !filter.fleetOnly || (e.intel && e.intel.fleet > 0))
+            .filter(rangeOk)
             // 404 5.4.3.120: amigos e alianças protegidos nunca aparecem como alvos
             .filter(e => !hunter || !(prot.players[e.uid] || (e.ally && prot.allies[e.ally])))
-            // 404 5.4.3.102: alvos tirados com "⚔ tirar atacados" ficam escondidos até os espiares de novo (ou 6 h)
-            .filter(e => { const h = hitHidden[e.coords]; return !(h && h.until > now && !((e.intel?.time || 0) > h.at)); })
             .sort(sorters[sortBy]);
+        // 404 1.0.74: o «⚔ tirar atacados» aplica-se aqui, sobre o conjunto já filtrado e ordenado — ligado (filter.hideHit), os atacados saem da lista e do contador «X de Y»; desligado, a lista é a completa. (O mapa de escondidos de 6 h da 5.4.3.102 saiu: era uma ação atrás de um confirm(), sem estado visível nem forma de desligar.)
+        let hitCount = entriesPre.filter(isHit).length;
+        let entries = filter.hideHit ? entriesPre.filter(e => !isHit(e)) : entriesPre;
+        // 404 1.0.79 · vista «👁 só espiados»: o conjunto passa a ser o universo completo dos espiados (spiedViewEntries) — a mesma ordenação, o mesmo «tirar atacados» (a contagem mede-se sobre ESTE conjunto, como desde a 1.0.74) e, ao desenhar, SEM o limite de 150 linhas.
+        const spiedView = !!state.spiedOnly;
+        if(spiedView)
+        {
+            const allSpied = this.spiedViewEntries(now, origin).filter(rangeOk).sort(sorters[sortBy]);
+            hitCount = allSpied.filter(isHit).length;
+            entries = filter.hideHit ? allSpied.filter(e => !isHit(e)) : allSpied;
+        }
         if(filter.sortRev) entries.reverse();
+
+        // 404 1.0.75: o painel garante os seus dados de ataques em vez de esperar por fundos — ao abrir, pede a lista de movimentos ao jogo (CmdAtk.refresh: a mesma leitura que marca as linhas da tabela de espionagem) e redesenha UMA vez se a contagem de atacados mudar. Antes, a loja do CmdAtk dependia de um tick de 30 s embrulhado em cmdBg — que o MODO SEGURO desliga — e o painel abria com a contagem a 0 e sem (N) na pílula. A trava de 60 s (a mesma do refresh) impede ciclos: o redesenho seguinte já não pede outra vez.
+        if(state.open && Date.now() - (this._atkKickAt || 0) > 60000)
+        {
+            this._atkKickAt = Date.now();
+            try { CmdAtk.refresh(this.ogl, false).then(() => { const after = entriesPre.filter(e => isHit(e) || CmdAtk.has(this.ogl, e.coords)).length; if(after !== hitCount && document.querySelector('.ogl_inactiveFloat')) rerender(); }); } catch(e) {}
+        }
+        // 404 1.0.78 · acordar na chegada da sonda pendente mais próxima (ou
+        // 1 min depois, se uma devida ainda não entrou nos dados): UM
+        // temporizador de cada vez, e o redesenho volta a passar pela junção
+        // sem trava — se o relatório já cá estiver, a linha ganha os valores.
+        try
+        {
+            const wakeEta = Object.values(pend).filter(p => !p.intent).map(p => p.eta || 0).filter(t => t > now).sort((a, b) => a - b)[0];
+            let wakeIn = 0;
+            if(wakeEta && wakeEta - now < 900000) wakeIn = wakeEta - now + 4000;
+            else if(pendDue && (this._pendRetries || 0) < 3) { this._pendRetries = (this._pendRetries || 0) + 1; wakeIn = 60000; }
+            if(state.open && wakeIn)
+            {
+                if(this._pendTimer) clearTimeout(this._pendTimer);
+                this._pendTimer = setTimeout(() => { this._pendTimer = null; this._pendSyncAt = 0; if(document.querySelector('.ogl_inactiveFloat')) { try { this.renderInactiveFloat(); } catch(e) {} } }, wakeIn);
+            }
+        }
+        catch(e) {}
 
         // manter a posição do scroll entre atualizações
         const oldPanel = document.querySelector('.ogl_inactiveFloat');
@@ -7424,7 +7682,7 @@ class TopbarManager extends Manager
         if(hunter && !this.inactiveImportRunning && !this._activesTried && (!Object.keys(db).length || Object.values(db).some(e => e.ally === undefined))) { this._activesTried = true; this.importInactivesFromApi(true); }
 
         const header = Util.addDom('div', { class:'ogl_ifHeader', parent:body });
-        Util.addDom('span', { parent:header, class:'ogl_ifGrip', child:hunter ? '⠿ 😈 Alvos · Caça aos ativos' : '⠿ 🎯 Alvos · Inativos', title:'Arrasta para mover' });
+        Util.addDom('span', { parent:header, class:'ogl_ifGrip', child:(hunter ? '⠿ 😈 Alvos · Caça aos ativos' : '⠿ 🎯 Alvos · Inativos') + (spiedView ? ' · 👁 Só espiados' : ''), title:'Arrasta para mover' });
         this.makeInactiveDraggable(panel, header, state);
         Util.addDom('i', { class:`material-icons tooltip${this.inactiveImportRunning ? ' ogl_disabled' : ''}`, parent:header, child:'sync', title:'Importar todos os inativos do universo pela API do OGame (a API atualiza 1x por dia)', onclick:() => this.importInactivesFromApi(true) });
         Util.addDom('i', { class:'material-icons tooltip', parent:header, child:'sync_alt', title:'Mudar de lado (e voltar a encostar à borda)', onclick:() => { if(state.pos) state.pos = null; else state.side = state.side == 'right' ? 'left' : 'right'; rerender(); } });
@@ -7435,7 +7693,7 @@ class TopbarManager extends Manager
         Util.addDom('span', { parent:modeBar, class:hunter ? 'dk_on' : '', child:'😈 Ativos', title:'Jogadores ativos sem férias, fora da tua aliança', onclick:() => { state.mode = 'active'; this.ogl.save(); rerender(); } });
 
         const filters = Util.addDom('div', { class:'ogl_ifFilters', parent:body });
-        const ageSelect = Util.addDom('select', { class:'ogl_inputField dropdownInitialized tooltip', title:'Há quanto tempo foram vistos inativos', parent:filters, onchange:() => { filter.maxAge = parseInt(ageSelect.value); rerender(); } });
+        const ageSelect = Util.addDom('select', { class:'ogl_inputField dropdownInitialized tooltip', title:'Idade máxima: do relatório de espionagem, nos alvos espiados; de quando o alvo foi visto/importado, nos alvos por espiar', parent:filters, onchange:() => { filter.maxAge = parseInt(ageSelect.value); rerender(); } });
         [[1, 'último dia'], [3, '3 dias'], [7, '7 dias'], [14, '14 dias'], [30, '30 dias'], [0, 'sempre']].forEach(([value, text]) =>
         {
             const option = Util.addDom('option', { parent:ageSelect, value:value, child:text });
@@ -7456,6 +7714,9 @@ class TopbarManager extends Manager
         addCheck('hideNoob', 'sem prot.', 'Esconder os que estão em proteção de novato');
         addCheck('safeOnly', 'seguros', 'Só alvos já espiados sem frota nem defesa');
 
+        // 404 1.0.79 · 👁 só espiados: a vista completa dos alvos com relatório (inativos + ativos marcados, e relatórios órfãos), sem o limite de 150 linhas — os espiados longe da origem deixam de ficar escondidos atrás do corte da vista normal.
+        Util.addDom('span', { parent:filters, class:`dk_pill tooltip${spiedView ? ' dk_on' : ''}`, title:'Só espiados: TODOS os alvos com relatório de espionagem (inativos e ativos, marcados em cada linha), sem o limite de 150 linhas da vista normal. Toca outra vez para voltar.', child:'👁 só espiados', onclick:() => { state.spiedOnly = !state.spiedOnly; this.ogl.save(); rerender(); } });
+
         const sortSelect = Util.addDom('select', { class:'ogl_inputField dropdownInitialized', parent:filters, onchange:() => { filter.sortBy = sortSelect.value; filter.sortRev = false; rerender(); } });
         [['dist', 'por distância'], ['profit', 'por lucro/hora'], ['loot', 'por saque'], ['fleet', 'por frota'], ['def', 'por defesa (menor)'], ['econ', 'por economia'], ['age', 'por relatório'], ['coords', 'por coordenadas']].forEach(([value, text]) =>
         {
@@ -7463,17 +7724,30 @@ class TopbarManager extends Manager
             if(sortBy == value) option.selected = true;
         });
 
-        // 404 5.4.3.102: tirar da lista os alvos que já atacaste (ataque a caminho ou chegou na última hora)
-        const hitNow = () => Object.values(sweepMerged).map(e => this.withSpyIntel({ ...e }, now)).filter(e => e.intel && (e.intel.flying || (e.intel.lastHit && now - e.intel.lastHit <= 3600000)));
-        const hitCount = hitNow().length;
-        Util.addDom('span', { class:`dk_pill tooltip${hitCount ? ' dk_on' : ''}`, parent:filters, child:`⚔ tirar atacados${hitCount ? ` (${hitCount})` : ''}`, title:'Tira da lista os alvos com ataque teu a caminho ou que atacaste na última hora. Voltam a aparecer quando os espiares de novo, ou daqui a 6 horas. Só conta ataques enviados deste aparelho.', onclick:() =>
+        // 404 2.0.29 · limites de defesa e de frota (≤ ou ≥ um valor escrito: 500k, 10M, 1,5G…)
+        const parseAmt = t => { const m = String(t || '').trim().replace(/\s/g, '').replace(',', '.').match(/^(\d+(?:\.\d+)?)([kmg])?$/i); if(!m) return null; return Math.round(parseFloat(m[1]) * ({ k:1e3, m:1e6, g:1e9 }[(m[2] || '').toLowerCase()] || 1)); };
+        const fmtAmt = v => !(v >= 0) ? '' : v >= 1e9 ? `${+(v / 1e9).toFixed(2)}G` : v >= 1e6 ? `${+(v / 1e6).toFixed(1)}M` : v >= 1e3 ? `${Math.round(v / 1e3)}k` : String(v);
+        const addRange = (key, label) =>
         {
-            const hits = hitNow();
-            if(!hits.length) { alert('Não há alvos atacados na última hora (nem ataques a caminho) nesta lista.'); return; }
-            if(!confirm(`Tirar da lista ${hits.length} alvo(s) já atacado(s)?\n\n${hits.slice(0, 12).map(e => `[${e.coords}] ${e.name || ''}`).join('\n')}${hits.length > 12 ? '\n…' : ''}\n\nVoltam quando os espiares de novo ou daqui a 6 horas.`)) return;
-            hits.forEach(e => hitHidden[e.coords] = { at:now, until:now + 6 * 3600000 });
-            rerender();
-        }});
+            const on = filter[key + 'Op'] && filter[key + 'Val'] >= 0;
+            const box = Util.addDom('span', { parent:filters, class:'dk_range tooltip', title:`${label}: mostra só os alvos com ${label.toLowerCase()} até (≤) ou a partir de (≥) um valor em recursos. Escreve, por ex., 0, 500k, 10M ou 1,5G e carrega Enter. Com o filtro ligado, os alvos sem relatório ou com ${label.toLowerCase()} escondida ficam de fora.` });
+            // 2.0.30: caixa própria (a .dk_pill esconde todos os <input> — era o campo do valor que não aparecia)
+            box.style.cssText += `;display:inline-flex;align-items:center;gap:4px;padding:3px 8px;border-radius:999px;border:1px solid ${on ? '#fb923c' : 'rgba(255,255,255,.18)'};background:${on ? 'rgba(251,146,60,.22)' : 'rgba(0,0,0,.25)'};font-size:11px`;
+            const sel = Util.addDom('select', { class:'ogl_inputField dropdownInitialized', parent:box, onchange:() => { filter[key + 'Op'] = sel.value; if(sel.value && !(filter[key + 'Val'] >= 0)) { inp.focus(); return; } rerender(); } });
+            sel.style.cssText = 'width:auto;min-width:0;padding:0 2px;height:20px';
+            [['', `${label}: qualquer`], ['max', `${label} ≤`], ['min', `${label} ≥`]].forEach(([v, t]) => { const o = Util.addDom('option', { parent:sel, value:v, child:t }); if((filter[key + 'Op'] || '') == v) o.selected = true; });
+            const inp = Util.addDom('input', { type:'text', class:'ogl_inputField', parent:box, value:fmtAmt(filter[key + 'Val']), placeholder:'ex. 10M' });
+            inp.style.cssText = 'width:58px;height:20px;padding:0 4px;text-align:right';
+            inp.style.setProperty('display', 'inline-block', 'important');
+            const apply = () => { const v = parseAmt(inp.value); filter[key + 'Val'] = v === null ? null : v; if(v !== null && !filter[key + 'Op']) filter[key + 'Op'] = 'max'; rerender(); };
+            inp.addEventListener('keydown', ev => { ev.stopPropagation(); if(ev.key == 'Enter') apply(); });
+            inp.addEventListener('change', apply);
+        };
+        addRange('def', 'Defesa');
+        addRange('fleet', 'Frota');
+
+        // 404 1.0.74: «⚔ tirar atacados» como interruptor de filtro, igual às outras pílulas — a contagem (N) é o hitCount medido sobre esta mesma lista (entriesPre); ligar esconde esses alvos, desligar traz-os de volta. Sem confirm(), sem mapa de escondidos.
+        addCheck('hideHit', `⚔ tirar atacados${hitCount ? ` (${hitCount})` : ''}`, 'Esconder os alvos com ataque teu a caminho ou que atacaste na última hora. Desliga o interruptor para voltarem a aparecer.');
 
         // 404 5.4.3.167: ⭐ melhor alvo (sem frota, pouca defesa, relatório recente, sem ataque a caminho) e 👁 re-espiar os 10 maiores
         Util.addDom('span', { class:'dk_pill tooltip', parent:filters, child:'⭐ melhor alvo', title:'Mostra o alvo com mais saque que se ganha sem perdas: sem frota, defesa até 30% do saque, relatório com menos de 6 h e sem ataque teu a caminho. Toca outra vez para o seguinte. O valor do saque abre o envio com as naves já postas.', onclick:() =>
@@ -7485,13 +7759,23 @@ class TopbarManager extends Manager
             if(!pick && ok.length) { this._bestSkip.clear(); pick = ok[0]; }
             if(!pick) { alert('Nenhum alvo seguro com relatório recente (menos de 6 h). Re-espia primeiro (👁).'); return; }
             this._bestSkip.add(pick.coords);
+            // 404 1.0.77 · o «melhor alvo» passa a EXPLICAR-SE: antes só punha a moldura laranja e o critério vivia escondido no título da pílula — ao vivo escolheu um saque de 896k à frente de uma linha de 61M e ninguém percebia porquê (a de 61M não cumpria um dos critérios de segurança). A explicação diz o critério verdadeiro e os números do vencedor, e fica guardada para sobreviver aos redesenhos do painel.
+            const bw = pick.intel, bLoot = bw.carry || bw.loot || 0;
+            const bAge = bw.ageHours < 1 ? `${Math.max(1, Math.round(bw.ageHours * 60))} min` : `${bw.ageHours.toFixed(1).replace('.', ',')} h`;
+            this._bestCoords = pick.coords;
+            this._bestWhy = `⭐ Melhor alvo: [${pick.coords}] ${pick.name || ''} — saque ${Util.formatNumber(bLoot)} · frota 0 · defesa ${Util.formatNumber(bw.def)} · relatório de há ${bAge}. Critério: o MAIOR saque entre os seguros — sem frota, defesa até 30% do saque, relatório com menos de 6 h e sem ataque teu a caminho. Um alvo com mais saque mas com frota/defesa, relatório velho ou ataque a caminho NÃO entra nesta escolha.`;
+            let whyEl = panel.querySelector('.dk_bestWhy');
+            if(!whyEl) { whyEl = Util.addDom('div', { class:'dk_bestWhy', parent:body }); const cnt = panel.querySelector('.ogl_ifCount'); if(cnt) cnt.after(whyEl); }
+            whyEl.textContent = this._bestWhy;
             panel.querySelectorAll('.dk_best').forEach(x => x.classList.remove('dk_best'));
             const row = [...panel.querySelectorAll('.ogl_list [data-galaxy]')].find(x => x.getAttribute('data-galaxy') == pick.coords)?.parentElement;
             if(row) { row.classList.add('dk_best'); row.scrollIntoView({ block:'center', behavior:'smooth' }); }
-            else alert(`Melhor alvo: [${pick.coords}] ${pick.name || ''} · saque ${Util.formatNumber(pick.intel.carry || pick.intel.loot)} (está fora das 150 linhas visíveis)`);
+            else alert(`Melhor alvo: [${pick.coords}] ${pick.name || ''} · saque ${Util.formatNumber(bLoot)} (está fora das 150 linhas visíveis)`);
         }});
         // 404 1.0.66: o botão «👁 re-espiar 10» saiu — espiar em lote era envio automático por API.
-        if(!document.querySelector('#dk_bestCss')) { const st = document.createElement('style'); st.id = 'dk_bestCss'; st.textContent = '.ogl_inactiveFloat .ogl_list>div.dk_best{outline:2px solid #fb923c;outline-offset:-2px;background:rgba(251,146,60,.16)!important;box-shadow:0 0 12px rgba(251,146,60,.35)}'; document.head.appendChild(st); }
+        if(!document.querySelector('#dk_pendCss')) { const pst = document.createElement('style'); pst.id = 'dk_pendCss'; pst.textContent = '.ogl_inactiveFloat .dk_pend{color:#7dd3fc!important;font-size:11px;white-space:nowrap}.ogl_inactiveFloat .dk_age.dk_pendAge{color:#7dd3fc}'; document.head.appendChild(pst); } // 404 1.0.78: estilo dos pendentes
+        if(!document.querySelector('#dk_spiedCss')) { const sst = document.createElement('style'); sst.id = 'dk_spiedCss'; sst.textContent = '.ogl_inactiveFloat .dk_st.dk_srcA{color:#f87171!important;font-size:9px;font-weight:700;letter-spacing:.02em}'; document.head.appendChild(sst); } // 404 1.0.79: marcador «ativo» nas linhas da vista de espiados
+        if(!document.querySelector('#dk_bestCss')) { const st = document.createElement('style'); st.id = 'dk_bestCss'; st.textContent = '.ogl_inactiveFloat .ogl_list>div.dk_best{outline:2px solid #fb923c;outline-offset:-2px;background:rgba(251,146,60,.16)!important;box-shadow:0 0 12px rgba(251,146,60,.35)}.ogl_inactiveFloat .dk_bestWhy{margin:4px 6px;padding:6px 8px;border:1px solid rgba(251,146,60,.55);border-radius:8px;background:rgba(251,146,60,.12);color:#fed7aa;font-size:11px;line-height:1.45}'; document.head.appendChild(st); }
 
         if(hunter)
         {
@@ -7560,18 +7844,30 @@ class TopbarManager extends Manager
 
         // linha de estado: a idade da API aparece aqui uma vez, em vez de em todas as linhas
         const maxRows = 150;
+        // 404 2.0.22 · espiados nas últimas 6 h (ou pendentes) aparecem SEMPRE, mesmo fora das 150 linhas mais próximas (antes os últimos espiados longe da origem não apareciam)
+        const recentRows = entries.length > maxRows ? entries.slice(maxRows).filter(e => (e.intel && (e.intel.ageHours ?? 99) < 6) || e.pending) : [];
+        const shownRows = entries.slice(0, maxRows).concat(recentRows);
         const apiHours = this.ogl.db.inactivesApiImport ? Math.floor((Date.now() - this.ogl.db.inactivesApiImport) / 3600000) : null;
         const apiText = this.inactiveImportRunning ? 'API: a importar…' : /erro/.test(this.inactiveImportStatus || '') ? this.inactiveImportStatus : apiHours === null ? 'API ainda não importada' : `API há <b>${apiHours < 1 ? '<1' : apiHours} h</b>`;
         const spiedCount = entries.filter(e => e.intel).length;
+        const pendCount = entries.filter(e => e.pending && !e.intel).length; // 404 1.0.78: espiados à espera que o relatório entre nos dados
         const sweepAllyShown = entries.filter(e => e.by).length;
-        const sweepNote = !this.ogl.db.options.galaxyShare ? ' · varredura da aliança desligada (Definições › Partilha com a aliança)' : (sweepAllyShown ? ` · <b>${sweepAllyShown}</b> da aliança` : (CmdGalaxySweep.pool(this.ogl).fetchedAt ? '' : ' · varredura da aliança: sem dados da folha'));
-        Util.addDom('div', { class:'ogl_ifCount tooltip', parent:body, title:this.inactiveImportStatus || '', child:`<b>${entries.length}</b> de ${Object.keys(sweepMerged).length} · <b>${spiedCount}</b> espiados · origem [${origin.galaxy}:${origin.system}:${origin.position}] · ${apiText}${sweepNote}${entries.length > maxRows ? `<br>a mostrar os ${maxRows} primeiros` : ''}` });
+        // 404 1.0.77 · a nota da varredura passa a ser contextual: desligada (é opt-in, desligada por omissão) NÃO mostra nada — antes o painel trazia sempre uma linha sobre a varredura, mesmo para quem nunca a ligou. Ligada e ainda sem dados da folha, avisa; o estado detalhado continua nas Definições (CmdGalaxySweep.statusLine).
+        const sweepNote = !this.ogl.db.options.galaxyShare ? '' : (sweepAllyShown ? ` · <b>${sweepAllyShown}</b> da aliança` : (CmdGalaxySweep.pool(this.ogl).fetchedAt ? '' : ' · varredura da aliança: sem dados da folha'));
+        const countChild = spiedView
+            ? `<b>${spiedCount}</b> espiados · <b>vista completa</b> — todos os alvos com relatório, sem o limite de ${maxRows} linhas${pendCount ? ` · <b>${pendCount}</b> ⏳ pendentes` : ''} · origem [${origin.galaxy}:${origin.system}:${origin.position}] · ${apiText}`
+            : `<b>${entries.length}</b> de ${Object.keys(sweepMerged).length} · <b>${spiedCount}</b> espiados${pendCount ? ` · <b>${pendCount}</b> ⏳ pendentes` : ''} · origem [${origin.galaxy}:${origin.system}:${origin.position}] · ${apiText}${sweepNote}${entries.length > maxRows ? `<br>a mostrar os ${maxRows} primeiros${recentRows.length ? ` + ${recentRows.length} espiados nas últimas 6 h` : ''}` : ''}`;
+        Util.addDom('div', { class:'ogl_ifCount tooltip', parent:body, title:this.inactiveImportStatus || '', child:countChild });
+        // 404 1.0.77 · a explicação do «melhor alvo» sobrevive aos redesenhos (filtros, refrescos): volta a aparecer por baixo do contador enquanto houver uma escolha guardada
+        if(this._bestWhy) Util.addDom('div', { class:'dk_bestWhy', parent:body, child:this._bestWhy });
 
         const list = Util.addDom('div', { class:'ogl_list', parent:body });
 
         if(entries.length < 1)
         {
-            list.innerHTML = hunter
+            list.innerHTML = spiedView
+                ? '<p class="ogl_emptyList">Ainda não há relatórios guardados. Espia um alvo e abre Mensagens → Espionagem uma vez para o relatório entrar nos dados.</p>'
+                : hunter
                 ? `<p class="ogl_emptyList">${this.inactiveImportRunning ? 'A importar os ativos da API do OGame…' : 'Sem ativos. Carrega em ⟳ para importar da API.'}</p>`
                 : '<p class="ogl_emptyList">Ainda não há inativos. Navega pela galáxia e eles aparecem aqui.</p>';
         }
@@ -7599,7 +7895,8 @@ class TopbarManager extends Manager
             else headCol('', '', 'i = inativo há 7+ dias · I = inativo há 28+ dias');
             headCol('Dist', 'dist', 'Distância: sistemas (s) ou galáxia (G)');
             // 404 5.4.3.167: Recursos / Frota / Defesa também nos inativos
-            headCol(sortBy == 'profit' ? 'Lucro/h' : 'Recursos', sortBy == 'profit' ? 'profit' : 'loot', hunter ? 'Recursos que dá para levar agora (saque estimado)' : 'Espiados: saque estimado agora (cor = tamanho). Sem relatório: pontos de economia da API, em cinzento');
+            // 404 1.0.79 · auditoria de rótulos (Item 3): a coluna nunca mostrou os recursos do relatório — mostra o saque ESTIMADO AGORA (recursos do relatório mais recente + produção estimada desde então, × % de saque); a tabela de espionagem mostra o saque À HORA do relatório. O cabeçalho passa a dizer o que a coluna é, e a dica da linha mostra os valores do relatório para conferir.
+            headCol(sortBy == 'profit' ? 'Lucro/h' : 'Saque est.', sortBy == 'profit' ? 'profit' : 'loot', hunter ? 'Saque estimado agora: recursos do relatório mais recente + produção estimada desde o relatório (minas dele, até ao limite do armazém) × % de saque do relatório' : 'Saque estimado AGORA (cor = tamanho): recursos do relatório mais recente + produção estimada desde o relatório (minas dele, até ao limite do armazém) × % de saque. A tabela de espionagem mostra o saque à hora do relatório, sem crescimento — por isso é menor nos relatórios antigos. Sem relatório: pontos de economia da API, em cinzento');
             headCol('Frota', 'fleet', 'Valor da frota no relatório (recursos). Toca para ordenar da maior para a menor');
             headCol('Defesa', 'def', 'Valor da defesa no relatório (recursos). Toca para ordenar da menor para a maior');
             headCol('<i class="material-icons" style="font-size:15px">language</i>', '', 'Espiar planeta');
@@ -7608,13 +7905,14 @@ class TopbarManager extends Manager
             headCol('');
         }
 
-        const canSpy = typeof unsafeWindow.sendShips === 'function';
+        // 404 1.0.75: espiar directo só a partir da Galáxia — o sendShips existe também nas outras páginas (é global), mas lá não envia; fora da Galáxia os ícones navegam para o Envio de Frota (o addSpyIcons decide o mesmo pela página, esta é a primeira de duas trancas iguais).
+        const canSpy = this.ogl.page == 'galaxy' && typeof unsafeWindow.sendShips === 'function';
         const isCurrentSystem = coords => { const c = toObj(coords); return this.ogl.page == 'galaxy' && c.galaxy == this.ogl._galaxy?.galaxy && c.system == this.ogl._galaxy?.system; };
         const shortValue = n => { const v = Math.abs(n); const t = v >= 1e6 ? (v / 1e6).toFixed(v >= 1e7 ? 0 : 1) + 'M' : v >= 1e3 ? (v / 1e3).toFixed(v >= 1e4 ? 0 : 1) + 'k' : String(Math.round(v)); return (n < 0 ? '-' : '') + t; };
         const shortAge = h => h < 1 ? `${Math.max(1, Math.round(h * 60))}m` : h < 24 ? `${Math.floor(h)}h` : `${Math.floor(h / 24)}d`;
         const heat = v => v >= 10e6 ? 'dk_h3' : v >= 2e6 ? 'dk_h2' : v >= 500e3 ? 'dk_h1' : 'dk_h0';
 
-        entries.slice(0, maxRows).forEach((entry, index) =>
+        (spiedView ? entries : shownRows).forEach((entry, index) => // 404 1.0.79: a vista de espiados NÃO tem o limite de 150 linhas
         {
             const target = toObj(entry.coords);
             const distText = target.galaxy != origin.galaxy ? `G${target.galaxy}` : target.system != origin.system ? `${Math.abs(target.system - origin.system)}s` : 'aqui';
@@ -7625,6 +7923,7 @@ class TopbarManager extends Manager
 
             const line = Util.addDom('div', { parent:list });
             if(pna) line.classList.add('dk_pnaRow');
+            if(this._bestCoords && entry.coords == this._bestCoords) line.classList.add('dk_best'); // 404 1.0.77: a moldura do «melhor alvo» também sobrevive ao redesenho
             Util.addDom('div', { parent:line, class:'dk_num', child:index + 1 });
 
             const coordsDiv = Util.addDom('div', { parent:line, child:entry.coords, 'data-galaxy':entry.coords });
@@ -7632,7 +7931,7 @@ class TopbarManager extends Manager
 
             // nome sem a posição no ranking (aparece no tooltip do jogador)
             const name = Util.addDom('span', { parent:line, class:'tooltipRight tooltipClose tooltipUpdate', child:entry.name || '?' });
-            this.ogl._ui.turnIntoPlayerLink(entry.uid, name, entry.name, entry.status);
+            if(entry.uid) this.ogl._ui.turnIntoPlayerLink(entry.uid, name, entry.name, entry.status); // 404 1.0.79: linhas órfãs da vista de espiados não têm uid
             if(entry.by) Util.addDom('small', { parent:name, class:'dk_sweepBy tooltip', title:`Varrido por ${entry.by}<br>${seenText}`, child:' 👥' });
             // 404 1.0.48 · PNA: selo na linha + toque no 🤝 abre a barra de marcação
             if(pna) { CmdPNA.css(); Util.addDom('small', { parent:name, class:'dk_pnaBadge', child:'🤝 PNA' }); }
@@ -7640,7 +7939,13 @@ class TopbarManager extends Manager
             name.removeAttribute('data-status-tag'); // o estado já tem coluna própria
             if(hunter) Util.addDom('small', { parent:name, class:'dk_allyTag tooltip', title:entry.allyTag ? 'Toca para proteger esta aliança ou o jogador' : '', child:entry.allyTag ? `[${entry.allyTag}]` : 'sem aliança', onclick:ev => { ev.preventDefault(); ev.stopPropagation(); this._protPick = entry.coords; rerender(); } });
 
-            if(hunter) Util.addDom('div', { parent:line, class:'dk_rk tooltip', child:entry.rank || '–', title:`Posição ${entry.rank || '?'} · militar ${Util.formatNumber(entry.mil || 0)} pts${entry.status ? ' · estado: ' + entry.status : ''}` });
+            if(spiedView)
+            {
+                // 404 1.0.79: na vista de espiados, cada linha diz se o alvo é ATIVO ou INATIVO — a origem da linha decide; os órfãos (só relatório) decidem pelo estado guardado no relatório
+                const isAct = entry._src == 'active' || (entry._src == 'intel' && !/[iI]/.test(entry.status || ''));
+                Util.addDom('div', { parent:line, class:`dk_st ${isAct ? 'dk_srcA' : entry.status == 'I' ? 'dk_I status_abbr_longinactive' : 'dk_i status_abbr_inactive'}`, child:isAct ? 'ativo' : (entry.status || 'i'), title:isAct ? 'Jogador ativo' : 'Jogador inativo' });
+            }
+            else if(hunter) Util.addDom('div', { parent:line, class:'dk_rk tooltip', child:entry.rank || '–', title:`Posição ${entry.rank || '?'} · militar ${Util.formatNumber(entry.mil || 0)} pts${entry.status ? ' · estado: ' + entry.status : ''}` });
             else Util.addDom('div', { parent:line, class:`dk_st ${entry.status == 'I' ? 'dk_I status_abbr_longinactive' : 'dk_i status_abbr_inactive'}`, child:entry.status });
             Util.addDom('div', { parent:line, child:distText });
 
@@ -7669,7 +7974,7 @@ class TopbarManager extends Manager
                     parent:line,
                     class:`ogl_ifLoot tooltip ${heat(intel.carry || intel.loot || 0)}${intel.stale ? ' dk_stale' : ''}`,
                     child:shown,
-                    title:`<div class="ogl_readableTooltip">Relatório de ${intel.type == 3 ? 'lua' : 'planeta'} há <b>${reportAge}</b>${intel.stale ? '<br><i>Desatualizado: volta a espiar</i>' : ''}<hr>Saque agora (estimado): <b>${Util.formatNumber(intel.carry || intel.loot)}</b><br>Lucro/hora: <b>${intel.profitHour !== null ? Util.formatNumber(intel.profitHour) : '?'}</b><hr>Frota: <b>${fleetText}</b><br>Defesa: <b>${defText}</b>${!intel.safe ? '<br><span class="ogl_danger">⛨ tem frota ou defesa</span>' : ''}<hr>${extra}<hr>${seenText}<hr>Clica para atacar com <b>${Util.formatNumber(intel.ships)}</b> cargueiros</div>`,
+                    title:`<div class="ogl_readableTooltip">Relatório de ${intel.type == 3 ? 'lua' : 'planeta'} há <b>${reportAge}</b>${intel.stale ? '<br><i>Desatualizado: volta a espiar</i>' : ''}<hr>Saque agora (estimado): <b>${Util.formatNumber(intel.carry || intel.loot)}</b><br>No relatório: recursos <b>${Util.formatNumber(intel.res || 0)}</b> · saque <b>${Util.formatNumber(intel.loot || 0)}</b> (à hora do relatório, sem crescimento — o número da tabela de espionagem)<br>Lucro/hora: <b>${intel.profitHour !== null ? Util.formatNumber(intel.profitHour) : '?'}</b><hr>Frota: <b>${fleetText}</b><br>Defesa: <b>${defText}</b>${!intel.safe ? '<br><span class="ogl_danger">⛨ tem frota ou defesa</span>' : ''}<hr>${extra}<hr>${seenText}<hr>Clica para atacar com <b>${Util.formatNumber(intel.ships)}</b> cargueiros</div>`,
                     href:`https://${window.location.host}/game/index.php?page=ingame&component=fleetdispatch&cp=${this.ogl.account?.currentPlanetID || ''}&galaxy=${ig}&system=${is}&position=${ip}&type=${intel.type}&mission=1&am${this.ogl.db.options.defaultShip}=${intel.ships}&oglloot=${intel.carry}&oglmode=4`
                 });
                 // 404 1.0.48 · PNA: o saque não abre o envio de ataque
@@ -7681,21 +7986,33 @@ class TopbarManager extends Manager
             }
             else
             {
-                if(hunter) Util.addDom('div', { parent:line, class:'ogl_ifLoot ogl_noIntel tooltip', child:entry.mil ? `⚔${shortValue(entry.mil)}<sup>mil</sup>` : '?', title:`<div class="ogl_readableTooltip">Ainda sem relatório: espia para ver frota e recursos.<br>Pontos militares: <b>${Util.formatNumber(entry.mil || 0)}</b><br>Economia: <b>${Util.formatNumber(entry.econ || 0)}</b></div>` });
-                if(!hunter) Util.addDom('div', { parent:line, class:'ogl_ifLoot ogl_noIntel tooltip', child:entry.econ ? `${shortValue(entry.econ)}<sup>pts</sup>` : '?', title:`<div class="ogl_readableTooltip">Ainda sem relatório: espia e abre a tabela de espionagem${entry.econ ? `<br>Economia (API): <b>${Util.formatNumber(entry.econ)}</b> pontos<br><i>(pontos de economia, não é saque)</i>` : ''}<hr>${seenText}</div>` });
+                // 404 1.0.78 · espiado mas o relatório ainda não entrou nos dados guardados: a linha diz a verdade («⏳ pendente») em vez de fingir «por espiar» — o relatório está nas Mensagens do jogo; abrir Mensagens → Espionagem faz o painel lê-lo logo, e o painel tenta juntá-lo sozinho entretanto.
+                if(entry.pending) Util.addDom('div', { parent:line, class:'ogl_ifLoot ogl_noIntel dk_pend tooltip', child:'⏳ pendente', title:`<div class="ogl_readableTooltip"><b>Espiado — relatório pendente.</b><br>Sonda ${entry.pending.eta > now ? `chega às <b>${new Date(entry.pending.eta).toLocaleTimeString('pt-PT', { hour:'2-digit', minute:'2-digit' })}</b>` : entry.pending.clicked ? `enviada às <b>${new Date(entry.pending.at).toLocaleTimeString('pt-PT', { hour:'2-digit', minute:'2-digit' })}</b> (a caminho ou já chegada)` : 'já chegou'} ao ${entry.pending.type == 3 ? 'lua' : 'planeta'} deste alvo.<br>O relatório fica nas <b>Mensagens do jogo → Espionagem</b>; o painel mostra os valores assim que ele entrar nos dados guardados (abrir as Mensagens faz isso logo).<hr>${seenText}</div>` });
+                else if(hunter) Util.addDom('div', { parent:line, class:'ogl_ifLoot ogl_noIntel tooltip', child:entry.mil ? `⚔${shortValue(entry.mil)}<sup>mil</sup>` : '?', title:`<div class="ogl_readableTooltip">Ainda sem relatório: espia para ver frota e recursos.<br>Pontos militares: <b>${Util.formatNumber(entry.mil || 0)}</b><br>Economia: <b>${Util.formatNumber(entry.econ || 0)}</b></div>` });
+                else if(!hunter) Util.addDom('div', { parent:line, class:'ogl_ifLoot ogl_noIntel tooltip', child:entry.econ ? `${shortValue(entry.econ)}<sup>pts</sup>` : '?', title:`<div class="ogl_readableTooltip">Ainda sem relatório: espia e abre a tabela de espionagem${entry.econ ? `<br>Economia (API): <b>${Util.formatNumber(entry.econ)}</b> pontos<br><i>(pontos de economia, não é saque)</i>` : ''}<hr>${seenText}</div>` });
                 Util.addDom('div', { parent:line, class:'dk_fd dk_fdHid', child:'–' }); Util.addDom('div', { parent:line, class:'dk_fd dk_fdHid', child:'–' });
             }
 
             // planeta e lua em separado: a lua só tem botão se existir
-            if(canSpy) this.ogl._ui.addSpyIcons({ parent:line, coords:entry.coords, uniqueType:'planet', playerID:entry.uid, planetID:entry.pid });
+            // 404 1.0.79: o ramo directo exige jogador conhecido — as linhas órfãs da vista de espiados (só relatório) não têm uid/pid e usam o ramo de navegação, como qualquer linha sem jogador
+            const canSpyRow = canSpy && entry.uid !== undefined;
+            if(canSpyRow) this.ogl._ui.addSpyIcons({ parent:line, coords:entry.coords, uniqueType:'planet', playerID:entry.uid, planetID:entry.pid });
             else this.ogl._ui.addSpyIcons({ parent:line, coords:entry.coords, uniqueType:'planet' });
 
-            if(entry.mid > -1 && canSpy) this.ogl._ui.addSpyIcons({ parent:line, coords:entry.coords, uniqueType:'moon', playerID:entry.uid, planetID:entry.mid });
+            if(entry.mid > -1 && canSpyRow) this.ogl._ui.addSpyIcons({ parent:line, coords:entry.coords, uniqueType:'moon', playerID:entry.uid, planetID:entry.mid });
             else if(entry.mid > -1) this.ogl._ui.addSpyIcons({ parent:line, coords:entry.coords, uniqueType:'moon' });
             else Util.addDom('div', { parent:line });
 
             // 404 1.0.48 · PNA: ícones de espionagem desta linha desativados
             if(pna) line.querySelectorAll('.ogl_spyIcon').forEach(ic => CmdPNA.blockEl(ic));
+
+            // 404 1.0.79 · o clique num ícone DESTA linha regista já o pendente (spyPendingClick): envio directo → pendente real; navegação → intenção. É um ouvinte ACRESCENTADO — o que o clique do ícone envia ou para onde navega fica exactamente igual — e em PNA nem o registo há (a espionagem está bloqueada).
+            if(!pna) line.querySelectorAll('.ogl_spyIcon').forEach(ic => ic.addEventListener('click', () =>
+            {
+                const tc = parseInt((ic.getAttribute('data-spy-coords') || '').split(':')[3]) || 1;
+                try { this.spyPendingClick(entry.coords, tc, canSpyRow && typeof unsafeWindow.sendShips === 'function', now); } catch(e) {}
+                setTimeout(() => { if(document.querySelector('.ogl_inactiveFloat')) { try { this.renderInactiveFloat(); } catch(e) {} } }, 350);
+            }));
 
             // idade do relatório; depois de um ataque teu mostra há quanto tempo atacaste e esbate a linha
             const hitAfterReport = intel && intel.lastHit && intel.lastHit > (intel.time || 0);
@@ -7703,13 +8020,20 @@ class TopbarManager extends Manager
             if(intel?.flying) { ageText = '⚔'; ageClass = 'dk_atk'; ageTitle = 'Ataque teu a caminho'; line.classList.add('dk_hit'); }
             else if(hitAfterReport) { ageText = `⚔${shortAge((now - intel.lastHit) / 3600000)}`; ageClass = 'dk_atk'; ageTitle = 'Atacaste depois deste relatório: espia outra vez antes de repetir'; line.classList.add('dk_hit'); }
             else if(intel) { ageText = shortAge(intel.ageHours); ageClass = intel.ageHours < 2 ? 'dk_fresh' : intel.stale ? 'dk_old' : ''; ageTitle = `Relatório de espionagem há ${shortAge(intel.ageHours)}<br>${seenText}`; }
+            // 404 1.0.78 · pendente: sem relatório, a célula diz ⏳ em vez de «—»; com relatório antigo e re-espiagem a caminho, o título avisa que vem um novo
+            if(entry.pending && !intel) { ageText = '⏳'; ageClass = 'dk_pendAge'; ageTitle = `Espiado — relatório pendente (sonda ${entry.pending.eta > now ? `chega às ${new Date(entry.pending.eta).toLocaleTimeString('pt-PT', { hour:'2-digit', minute:'2-digit' })}` : entry.pending.clicked ? `enviada às ${new Date(entry.pending.at).toLocaleTimeString('pt-PT', { hour:'2-digit', minute:'2-digit' })}` : 'já chegou'}); abre Mensagens → Espionagem para o painel o ler já<br>${seenText}`; }
+            else if(entry.pending && intel) ageTitle += '<br><b>Re-espiado: relatório novo pendente</b> — a mostrar o anterior';
             const ageCell = Util.addDom('div', { parent:line, class:`dk_age tooltip ${ageClass}`, child:ageText, title:`<div class="ogl_readableTooltip">${ageTitle}${intel ? '<br><b>Toca para abrir o simulador ⚔</b>' : ''}</div>` });
             if(intel) { ageCell.style.cursor = 'pointer'; ageCell.addEventListener('click', () => CmdSim.open(this.ogl, entry.coords, intel.type || 1)); }
 
-            if(hunter) Util.addDom('div', { parent:line, class:'dk_protBtn tooltip', title:'Proteger este jogador ou a aliança dele (deixa de ser alvo)', child:'🛡', onclick:() => { this._protPick = entry.coords; rerender(); } });
-            else Util.addDom('div', { parent:line, class:'material-icons ogl_inactiveDelete tooltip', title:'Tirar da lista', child:'close', onclick:() =>
+            if(hunter && !spiedView) Util.addDom('div', { parent:line, class:'dk_protBtn tooltip', title:'Proteger este jogador ou a aliança dele (deixa de ser alvo)', child:'🛡', onclick:() => { this._protPick = entry.coords; rerender(); } });
+            else Util.addDom('div', { parent:line, class:'material-icons ogl_inactiveDelete tooltip', title:entry._src == 'intel' ? 'Esquecer o relatório deste alvo (a linha só existe por ele)' : 'Tirar da lista', child:'close', onclick:() =>
             {
-                if(entry.by) CmdGalaxySweep.hide(this.ogl, entry.coords, now); // linha da aliança: esconde 6 h (não apaga os dados da aliança)
+                // 404 1.0.79: na vista de espiados, o × tira da lista CERTA (a de onde a linha veio); nos órfãos, esquece o relatório
+                if(entry._src == 'intel') { delete this.ogl.db.spyIntel[`${entry.coords}:1`]; delete this.ogl.db.spyIntel[`${entry.coords}:3`]; this.ogl.save(); }
+                else if(spiedView && entry._src == 'active') { const ac = this.loadActives(); delete ac[entry.coords]; this.saveActives(); }
+                else if(spiedView && entry._src == 'inactive' && hunter) { delete this.ogl.db.inactives[entry.coords]; this.ogl.save(); }
+                else if(entry.by) CmdGalaxySweep.hide(this.ogl, entry.coords, now); // linha da aliança: esconde 6 h (não apaga os dados da aliança)
                 else { delete db[entry.coords]; saveDB(); }
                 rerender();
             }});
@@ -7957,7 +8281,7 @@ class FleetManager extends Manager
         {
             this.hasBeenRefreshed = true;
 
-            const ownPlanet = Object.values(ogl.db.myPlanets).find(e => e.coords == `${data.targetPlanet.galaxy}:${data.targetPlanet.system}:${data.targetPlanet.position}`);
+            const ownPlanet = Object.values(unsafeWindow.ogl.db.myPlanets).find(e => e.coords == `${data.targetPlanet.galaxy}:${data.targetPlanet.system}:${data.targetPlanet.position}`);
 
             fleetDispatcher.setOrders(data.orders);
 
@@ -8083,6 +8407,54 @@ class FleetManager extends Manager
             // A «falta no destino» e o aviso que a 1.0.68–1.0.69 desenhavam a
             // partir daqui foram removidos — ver a nota junto ao overwrite().
             this.capacityWrapper.setAttribute('data-rawCargo', `${Util.formatNumber(fleetDispatcher.getCargoCapacity())} / ${Util.formatNumber(this.totalCapacity)} - (stock da origem: ${Util.formatNumber(totalResources)})`);
+            // 404 1.0.77 · a «falta no destino» volta na forma mínima e honesta, e
+            // NÃO como nas 1.0.68–1.0.69 (removidas na 1.0.70): (1) a fonte dos
+            // planos passa a ser a Todolist DO PRÓPRIO CORPO de destino
+            // (myPlanets[id].todolist, com custos por entrada — a lista que o
+            // ícone de tarefas de cada planeta/lua mostra), e não a «📌 A
+            // FAZER» da Central, que estava vazia e fez a linha nunca aparecer;
+            // (2) o canal é o rótulo da própria barra (data-rawCargo), o mesmo
+            // que já se vê ao vivo com o «stock da origem» — nenhuma linha nova
+            // desenhada; (3) só com dados guardados: destino teu (planeta/lua
+            // das tuas coordenadas), Todolist desse corpo e stock guardado
+            // desse corpo. Sem plano nesse corpo, o rótulo fica como estava.
+            // E o aviso de corpo trocado: se a Todolist está no OUTRO corpo das
+            // mesmas coordenadas (planeta vs lua) e neste não há plano, o
+            // rótulo diz onde o plano está. Nada é enviado nem escolhido por ti.
+            try
+            {
+                const tgt = fleetDispatcher.realTarget || fleetDispatcher.targetPlanet;
+                if(tgt && tgt.galaxy)
+                {
+                    const tCoords = `${tgt.galaxy}:${tgt.system}:${tgt.position}`;
+                    const mine = (this.ogl.account.planets || []).find(p => p.coords == tCoords);
+                    if(mine)
+                    {
+                        const isMoonT = tgt.type == 3;
+                        const destID = isMoonT ? mine.moonID : mine.id;
+                        const sibID = isMoonT ? mine.id : mine.moonID;
+                        const todoCost = tl => Object.values(tl || {}).flatMap(Object.values).reduce((a, it) => { a.metal += it?.cost?.metal || 0; a.crystal += it?.cost?.crystal || 0; a.deut += it?.cost?.deut || 0; return a; }, { metal:0, crystal:0, deut:0 });
+                        const destDb = this.ogl.db.myPlanets?.[destID] || {};
+                        const need = todoCost(destDb.todolist);
+                        const needSum = need.metal + need.crystal + need.deut;
+                        let extra = '';
+                        if(needSum > 0)
+                        {
+                            const miss = { metal:Math.max(0, need.metal - (destDb.metal || 0)), crystal:Math.max(0, need.crystal - (destDb.crystal || 0)), deut:Math.max(0, need.deut - (destDb.deut || 0)) };
+                            extra = (miss.metal + miss.crystal + miss.deut) > 0
+                                ? ` · falta no destino p/ a Todolist: ${Util.formatNumber(miss.metal)} M · ${Util.formatNumber(miss.crystal)} C · ${Util.formatNumber(miss.deut)} D`
+                                : ' · Todolist do destino: já lá está o que ela precisa ✓';
+                        }
+                        else if(sibID > -1)
+                        {
+                            const sibCost = todoCost(this.ogl.db.myPlanets?.[sibID]?.todolist);
+                            if(sibCost.metal + sibCost.crystal + sibCost.deut > 0) extra = ` · ⚠ a Todolist está ${isMoonT ? 'no PLANETA' : 'na LUA'} destas coordenadas — o destino escolhido é ${isMoonT ? 'a lua' : 'o planeta'}`;
+                        }
+                        if(extra) this.capacityWrapper.setAttribute('data-rawCargo', `${this.capacityWrapper.getAttribute('data-rawCargo')}${extra}`);
+                    }
+                }
+            }
+            catch(e) {}
             this.capacityBar.setAttribute('max', 100);
             this.capacityBar.setAttribute('value', percentCapacity);
 
@@ -9097,7 +9469,7 @@ class FleetManager extends Manager
             this.updateLimiter();
         }});
 
-        const limitShipLabel = Util.addDom('label', { class:'ogl_limiterLabel tooltip', 'data-limiter-type':'ship', title:this.loca('fleetLimiter'), parent:limiterField, child:'Limit ships' });
+        const limitShipLabel = Util.addDom('label', { class:'ogl_limiterLabel tooltip', 'data-limiter-type':'ship', title:this.loca('fleetLimiterShip'), parent:limiterField, child:'Limit ships' });
         const limitShipCheckbox = Util.addDom('input', { type:'checkbox', parent:limitShipLabel, onclick:() =>
         {
             this.ogl.db.fleetLimiter.shipActive = !this.ogl.db.fleetLimiter.shipActive;
@@ -11457,6 +11829,16 @@ class AccountManager extends Manager
                 if(lfEnd > nowQ) o.centreBlockedUntil = lfEnd;
             });
             Object.keys(centreMem).forEach(k => { if(!(centreMem[k] > nowQ)) delete centreMem[k]; });
+            // 404 2.0.25 · o centro de pesquisa LF e as pesquisas LF do MESMO planeta não andam ao mesmo tempo: se ambos
+            // estão livres, avisa nas duas linhas (antes apareciam como «livres» lado a lado e só ao começar um se via o bloqueio)
+            options.forEach(o =>
+            {
+                if(!CENTRE_IDS.includes(+o.techID) || o.coords == 'todos' || o.centreBlockedUntil > nowQ) return;
+                const rival = options.filter(x => x.isLfResearch && String(x.planetID) == String(o.planetID) && !x.busyUntil && isFinite(x.days)).sort((a, b) => a.days - b.days)[0];
+                if(!rival) return;
+                o.exclNote = `⚠ não sobe enquanto houver pesquisa LF neste planeta (melhor pesquisa aqui: ${rival.name || rival.techID} ${rival.level}, ${Math.round(rival.days)} d)`;
+                if(!rival.exclNote) rival.exclNote = `⚠ bloqueia o ${o.name || 'centro de pesquisa'} ${o.level} deste planeta enquanto corre`;
+            });
         }
         catch(error) { console.warn('OGL upgrade queues', error); }
 
@@ -12766,7 +13148,14 @@ class AccountManager extends Manager
             todo.forEach((o, i) =>
             {
                 const row = Util.addDom('div', { class:'dk_row', parent:todoPanel });
-                row.innerHTML = `<div class="dk_rank">${i + 1}</div><div class="dk_name">${o.name}<span class="dk_lv">${o.levelText || o.level}</span><small>${planetTag(o.planetID, o.coords)}</small></div>${costHtml(o.cost)}<div class="dk_num">${f(o.costMSU)}<small>MSU</small></div><div class="dk_num">+${f(o.gainMSUPerDay)}<small>MSU/dia</small></div><div class="dk_pay"><b>${fd(o.days)}</b></div>`;
+                // 404 1.0.77 · a lista «A fazer» era a superfície que faltava: um centro de pesquisa LF guardado aqui aparecia como pronto a começar, sem a marca de bloqueio que as outras vistas (selos, fila, «Melhor retorno») já mostravam desde a 1.0.68/1.0.69. A hora é a MESMA centreBlockedUntil das opções vivas (fim da fila de pesquisa LF do planeta).
+                const liveOpt = options.find(x => String(x.planetID) == String(o.planetID) && +x.techID == +o.techID);
+                const blockedUntil = liveOpt && liveOpt.centreBlockedUntil > Date.now() ? liveOpt.centreBlockedUntil : 0;
+                const blockedTxt = blockedUntil ? `<small style="color:var(--nx-warn)">🔒 bloqueado até ${new Date(blockedUntil).toLocaleTimeString('pt-PT', { hour:'2-digit', minute:'2-digit' })} — o centro de pesquisa de forma de vida não sobe enquanto houver uma pesquisa de forma de vida a correr neste planeta</small>` : '';
+                row.innerHTML = `<div class="dk_rank">${i + 1}</div><div class="dk_name">${o.name}<span class="dk_lv">${o.levelText || o.level}</span><small>${planetTag(o.planetID, o.coords)}</small>${blockedTxt}</div>${costHtml(o.cost)}<div class="dk_num">${f(o.costMSU)}<small>MSU</small></div><div class="dk_num">+${f(o.gainMSUPerDay)}<small>MSU/dia</small></div><div class="dk_pay"><b>${fd(o.days)}</b></div>`;
+                // 404 1.0.77 · o retorno das linhas «A fazer» ganha a explicação da base (as linhas da fila já a tinham no title da linha; aqui não havia nenhuma)
+                const payCell = row.querySelector('.dk_pay');
+                if(payCell) payCell.title = 'Retorno = custo em MSU ÷ ganho de produção por dia em MSU, já com o tempo de pesquisa/construção incluído. A base é a produção actual do planeta (minas, edifícios e pesquisas de forma de vida, plasma, rastejadores, staff e classe) — por isso o número pode mudar entre leituras: itens que acabam, rastejadores e filas a andar mudam a produção.';
                 const acts = Util.addDom('div', { class:'dk_acts', parent:row });
                 Util.addDom('a', { class:'dk_btn', parent:acts, href:openHref(o), child:'Abrir' });
                 Util.addDom('div', { class:'dk_btn dk_on', parent:acts, child:'✕', title:'Tirar da lista', onclick:() => toggleTodo(o) });
@@ -12898,7 +13287,7 @@ class AccountManager extends Manager
             Util.addDom('h3', { parent:panel, child:`⚡ Fila de amortização · filas livres · ${freeList.length}` });
             const limit = this.amortLimit || 60;
             // 404 5.4.3.183: modos da fila — ⚖ retorno (normal) · 🚀 expedições · 🌙 última do dia (cobre a noite)
-            const mode = this.amortMode == 'expe' ? 'expe' : 'all'; // 5.5.0.042: modo noite retirado
+            const mode = ['expe', 'fila'].includes(this.amortMode) ? this.amortMode : 'all'; // 5.5.0.042: modo noite retirado · 2.0.25: modo «tempo de fila»
             const qKey = o => `${(o.techID == 122 || o.techID == 124) ? 'r' : o.planetID}|${(o.techID == 122 || o.techID == 124) ? 'r' : o.isLfResearch ? 'lr' : o.isLf ? 'lb' : o.isShip ? 's' : 'b'}`;
             const isExpe = o => o.isBoost || /expedi|espaço 18|Descobridor/i.test(o.name || '') || [14204, 14205, 14211, 14218].includes(+o.techID);
             let wakeTxt = '08:00'; try { wakeTxt = GM_getValue(`${this.ogl.DBName}_dkwake`) || '08:00'; } catch(e) {}
@@ -12915,6 +13304,15 @@ class AccountManager extends Manager
             {
                 modeList = freeList.filter(o => isExpe(o) && o.gainMSUPerDay > 0).sort(byPayback); // 5.5.0.032: pelo retorno, igual ao Calendário e aos destaques nas páginas
                 modeNote = '🚀 A Amortização mostra só o que aumenta as expedições (pesquisas de expedição, habitação + comida → espaço 18, Melhoria de Descobridor), ordenado pelo <b>retorno</b> (o que se paga mais depressa primeiro), tal como o 📅 Calendário e o ⭐ nas páginas do jogo. Minas, extratores e outros ficam de fora.';
+            }
+            else if(mode == 'fila')
+            {
+                // 404 2.0.25 · com recursos parados a sobrar, o que trava a conta é o TEMPO das filas, não o custo:
+                // ordena por MSU/dia ganho por cada hora de fila ocupada (mínimo 1 h, para os níveis instantâneos não dispararem)
+                const perH = o => (o.gainMSUPerDay || 0) / Math.max(1, (o.buildDays || 0) * 24);
+                modeList = freeList.filter(o => o.gainMSUPerDay > 0 && isFinite(o.days) && o.days <= 365).sort((a, b) => perH(b) - perH(a) || byPayback(a, b)); // 2.0.26: só o que se paga em ≤ 1 ano — senão o plasma de 20G MSU (2900 dias) passava à frente só por ser rápido
+                modeList.forEach(o => { o.queueNote = `⏱ +${fn(Math.round(perH(o)))} MSU/dia por hora de fila`; });
+                modeNote = '⏱ <b>Por tempo de fila</b>: quando há recursos parados que chegam para tudo, o custo deixa de contar — o que limita é o tempo de cada fila. A lista ordena pelo <b>ganho por hora de fila ocupada</b> (MSU/dia ÷ horas de construção/pesquisa), entre as que se pagam em menos de 1 ano. Usa este modo quando o cartão «Recursos parados» for muito maior do que o custo das evoluções.';
             }
             else if(mode == 'night')
             {
@@ -12933,7 +13331,7 @@ class AccountManager extends Manager
             }
             const mBar = Util.addDom('div', { class:'dk_seg', parent:panel });
             mBar.style.margin = '0 0 10px';
-            [['all', '⚖ Tudo (como o Tracker)'], ['expe', '🚀 Só expedições']].forEach(([id, label]) => Util.addDom('div', { parent:mBar, class:mode == id ? 'dk_on' : '', child:label, onclick:() => { this.amortMode = id; this.openAmort(); } }));
+            [['all', '⚖ Tudo (como o Tracker)'], ['expe', '🚀 Só expedições'], ['fila', '⏱ Por tempo de fila']].forEach(([id, label]) => Util.addDom('div', { parent:mBar, class:mode == id ? 'dk_on' : '', child:label, onclick:() => { this.amortMode = id; this.openAmort(); } }));
             const mNote = modeNote ? Util.addDom('div', { class:'dk_note', parent:panel, child:modeNote }) : null;
             if(mNote) mNote.style.margin = '-2px 4px 10px';
             // 404 5.4.3.184: os 3 modos ficam logo por baixo dos separadores (antes estavam escondidos lá em baixo)
@@ -12948,7 +13346,7 @@ class AccountManager extends Manager
                 const speedCls = o.days <= 7 ? '' : o.days <= 30 ? ' dk_mid' : ' dk_slow';
                 const w = Math.max(4, Math.min(100, 100 * Math.log1p(o.days) / Math.log1p(maxDays)));
                 const busy = o.busyUntil ? (o.inProgress ? `⏳ depois do nv ${o.inProgress.lvl} em curso (${when(o.inProgress.end)})` : `⏳ fila ocupada até ${when(o.busyUntil)}`) : '';
-                const flags = [o.supportNote ? `ℹ ${o.supportNote}` : '', o.buildDays >= 0.04 ? `⏱ inclui ${fd(o.buildDays)} de ${o.isLfResearch || o.techID > 100 && o.techID < 200 ? 'pesquisa' : 'construção'}` : '', o.energyFix ? `⚡ inclui ${o.energyFix}` : '', o.energyShort ? '⚡ falta energia' : '', o.centreBlockedUntil > nowQ ? `🔒 bloqueado até ${when(o.centreBlockedUntil)}` : '', o.measNote ? `↺ ${o.measNote}` : '', busy].filter(Boolean).join(' · ');
+                const flags = [o.queueNote && mode == 'fila' ? o.queueNote : '', o.exclNote ? o.exclNote : '', o.supportNote ? `ℹ ${o.supportNote}` : '', o.buildDays >= 0.04 ? `⏱ inclui ${fd(o.buildDays)} de ${o.isLfResearch || o.techID > 100 && o.techID < 200 ? 'pesquisa' : 'construção'}` : '', o.energyFix ? `⚡ inclui ${o.energyFix}` : '', o.energyShort ? '⚡ falta energia' : '', o.centreBlockedUntil > nowQ ? `🔒 bloqueado até ${when(o.centreBlockedUntil)}` : '', o.measNote ? `↺ ${o.measNote}` : '', busy].filter(Boolean).join(' · ');
                 const row = Util.addDom('div', { class:`dk_row${waiting ? ' dk_wait' : ''}`, parent:parent });
                 row.style.animationDelay = `${Math.min(i, 15) * 25}ms`;
                 row.innerHTML = `<div class="dk_rank">${i + 1}</div>
@@ -15096,7 +15494,9 @@ class MessageManager extends Manager
             // manual, como na 1.0.43: nunca anda sozinho, em nenhuma definição.
         }
         catch(error) { console.warn('OGL spy all pages', error); }
-        this.ogl.db.spytableFilters = this.ogl.db.spytableFilters || { age:'ASC', rawCoords:false, playerName:false, wave1:false, fleetValue:false, defValue:false };
+        this.ogl.db.spytableFilters = this.ogl.db.spytableFilters || { age:'DESC', rawCoords:false, playerName:false, wave1:false, fleetValue:false, defValue:false };
+        // 404 2.0.22 · a tabela de espionagem abre com os relatórios mais RECENTES em cima (antes «age ASC» punha os últimos espiados no fundo da lista)
+        if(!this.ogl.db.spyAgeDescV1) { if(this.ogl.db.spytableFilters.age == 'ASC') this.ogl.db.spytableFilters.age = 'DESC'; this.ogl.db.spyAgeDescV1 = 1; }
         this.filterOrder = { age:'DESC', rawCoords:'ASC', playerName:'ASC', wave1:'DESC', fleetValue:'DESC', defValue:'DESC', profitHour:'DESC' };
         if(!('profitHour' in this.ogl.db.spytableFilters)) this.ogl.db.spytableFilters.profitHour = false;
         // 404 1.0.28: "?" do saque desconhecido em âmbar e ☾ da lua em ciano
@@ -15210,8 +15610,15 @@ class MessageManager extends Manager
                 const newestBefore = parseInt(st.newest?.[tab] || 0);
                 let newestNow = newestBefore;
                 const maxPages = newestBefore ? 30 : 80;
-                for(let page = 1; page <= maxPages; page++)
+                // 404 2.0.24 · se o jogo estiver a ordenar as mensagens da mais ANTIGA para a mais recente (clique em «Idade»),
+                // a página 1 só tem mensagens velhas e a recolha parava logo («já li isto»). Deteta a ordem na página 1 e,
+                // se for crescente, lê da última página para trás (as mais recentes primeiro).
+                let asc = false, pages = 1;
+                const tsOf = l => parseInt(l.querySelector('.rawMessageData')?.dataset.rawTimestamp || l.querySelector('.rawMessageData')?.dataset.rawDatetime || 0);
+                for(let k = 1; k <= maxPages; k++)
                 {
+                    const page = asc ? pages - k + 1 : k;
+                    if(page < 1) break;
                     const response = await fetch(url,
                     {
                         method:'POST',
@@ -15225,6 +15632,12 @@ class MessageManager extends Manager
                     const xml = new DOMParser().parseFromString(data.messages.join(''), 'text/html');
                     const lines = Array.from(xml.querySelectorAll('.msg'));
                     if(!lines.length) break;
+                    if(k == 1 && !asc)
+                    {
+                        pages = parseInt(data.pageCount) || 1;
+                        const t = lines.map(tsOf).filter(Boolean);
+                        if(pages > 1 && t.length > 1 && t[0] < t[t.length - 1]) { asc = true; k = 0; continue; }
+                    }
 
                     let reachedOld = false;
                     // sem notificações nem toasts enquanto lê em segundo plano
@@ -15240,7 +15653,7 @@ class MessageManager extends Manager
                     });
                     if(notif) notif.addToQueue = savedQueue;
 
-                    if(reachedOld || page >= (parseInt(data.pageCount) || 1)) break;
+                    if(reachedOld || (asc ? page <= 1 : page >= (parseInt(data.pageCount) || 1))) break;
                     await wait(1000);
                 }
                 st.newest[tab] = newestNow;
@@ -15907,11 +16320,31 @@ class MessageManager extends Manager
 
         const wrapper = Util.addDom('div', { class:'ogl_lineWrapper' });
         if(isOutdated) this.spytable.classList.add('ogl_outdated');
+        // 404 2.0.24 · aviso: o jogo está a ordenar as mensagens da mais antiga para a mais recente → os últimos relatórios ficam na
+        // última página e não entram na tabela. Um botão volta a pôr as mais recentes primeiro (o mesmo que carregar em «Idade»).
+        setTimeout(() =>
+        {
+            try
+            {
+                this.spytable.querySelector('.cmd_ageWarn')?.remove();
+                const t = Array.from(document.querySelectorAll('.msg .rawMessageData')).map(r => parseInt(r.dataset.rawTimestamp || r.dataset.rawDatetime || 0)).filter(Boolean);
+                const multi = /\d+\s*\/\s*([2-9]|\d{2,})/.test(document.querySelector('.messagePaginator, .pagination')?.textContent || document.body.innerText.match(/\b1\s*\/\s*\d+\b/)?.[0] || '');
+                if(t.length < 2 || t[0] >= t[t.length - 1] || !multi) return;
+                const warn = Util.addDom('div', { class:'cmd_ageWarn', style:'margin:6px 0;padding:8px 10px;border-radius:8px;border:2px solid #f97316;background:rgba(249,115,22,.12);color:#fed7aa;font-weight:700', child:'⚠ O jogo está a mostrar as mensagens da mais ANTIGA para a mais recente: os últimos relatórios ficam na última página e não aparecem aqui. ' });
+                Util.addDom('span', { parent:warn, style:'cursor:pointer;display:inline-block;margin-left:6px;padding:4px 10px;border-radius:7px;background:#f97316;color:#fff', child:'Pôr as mais recentes primeiro', onclick:() =>
+                {
+                    const cell = Array.from(document.querySelectorAll('.filteredHeaderCell')).find(c => /idade|age|alter|âge|edad|età/i.test(c.textContent.trim()));
+                    if(cell) { cell.click(); warn.remove(); } else alert('Carrega em «Idade» no cabeçalho da lista de mensagens do jogo.');
+                } });
+                this.spytable.prepend(warn);
+            }
+            catch(e) {}
+        }, 800);
 
         this.spySumLine = Util.addDom('div', { class:'ogl_spyLine ogl_spySum' });
         this.spyRecap = { count:0, value:0, msu:0, metal:0, crystal:0, deut:0, fleet:0, def:0 };
 
-        const filter = Object.entries(this.ogl.db.spytableFilters || {}).find(e => e[1] != false) || ['age', 'ASC']; // 404 5.4.3.103: antes rebentava se não houvesse filtro ativo
+        const filter = Object.entries(this.ogl.db.spytableFilters || {}).find(e => e[1] != false) || ['age', 'DESC']; // 404 5.4.3.103: antes rebentava se não houvesse filtro ativo
         let isDesc = filter[1] == 'DESC';
         let filterKey = filter[0];
 
@@ -19334,7 +19767,7 @@ class TechManager extends Manager
                 wreckfieldContent.forEach(line =>
                 {
                     const [name, value] = line.split(':');
-                    const ship = Object.entries(ogl.db.serverData).find(entry => String(entry[1]).toLowerCase().replace(/\s+/g, '') === name.toLowerCase().replace(/\s+/g, '')) || [null, null];
+                    const ship = Object.entries(unsafeWindow.ogl.db.serverData).find(entry => String(entry[1]).toLowerCase().replace(/\s+/g, '') === name.toLowerCase().replace(/\s+/g, '')) || [null, null];
                     if(ship) shipList[ship[0]] = parseInt(value);
                 });
 
@@ -20774,7 +21207,7 @@ class TechManager extends Manager
                         block.remove();
                     }
 
-                    if(Object.keys(ogl.db.myPlanets[id].todolist || {}).length <= 0)
+                    if(Object.keys(unsafeWindow.ogl.db.myPlanets[id].todolist || {}).length <= 0)
                     {
                         this.ogl.db.myPlanets[id].todolist = {};
                         this.ogl._popup.close();
@@ -24777,7 +25210,7 @@ const CmdSim =
             return `<div class="dk_simCard${ok ? '' : ' dk_simBad'}"><div class="dk_simHead"><b>${title || (i == 0 && ok ? '🏆 Melhor frota' : `Alternativa ${i}`)}</b>
                 <span class="dk_simWin">${ok ? '✔' : '✖'} ganha em ${pct(e.winRate)}${e.runs ? ` (${Math.round(e.winRate * e.runs)}/${e.runs} sim.)` : ''}${w ? ` · IC 95% ${pct(w[0])}–${pct(w[1])}` : ''}</span>${e.recyclers ? `<span style="padding:2px 10px;border-radius:999px;background:#16a34a;color:#fff;font-weight:900;box-shadow:0 0 8px rgba(74,222,128,.6)">♻ ${fn(e.recyclers)}</span>` : ''}<span class="dk_simNet" style="color:${e.net >= 0 ? '#4ade80' : '#f87171'}">lucro ${e.net >= 0 ? '+' : ''}${f(e.net)} MSU</span></div>
                 <div class="dk_simList">${ships.map(([k, n]) => `<span>${this.name(ogl, k)}: <b>${fn(n)}</b>${e.lost[k] >= 0.5 ? ` <em>(perdes ~${fn(e.lost[k])})</em>` : ''}</span>`).join('')}</div>
-                <div class="dk_simNums"><span>Saque <b>${f(e.lootMSU)}</b></span><span>Destroços <b>${f(e.debrisMSU)}</b>${ctx.countDebris ? '' : ' (não contam)'}</span><span>Perdas <b style="color:#f87171">${f(e.lossMSU)}</b>${e.lossMax ? ` <small>(pior ${f(e.lossMax)}${e.lossP90 && e.lossP90 < e.lossMax ? ` · P90 ${f(e.lossP90)}` : ''})</small>` : ''}</span><span>Deutério <b>${fn(e.fuelDeut)}</b></span><span>Viagem <b>${hms}</b></span><span>Lucro/h <b>${f(ph)}</b></span><span>Rondas <b>${e.rounds.toFixed(1)}</b>${e.roundsMax ? ` <small>(máx ${e.roundsMax})</small>` : ''}</span>${e.defMSU ? `<span>Defesa destruída <b>${f(e.defMSU)}</b> <small>(70% volta)</small></span>` : ''}</div>
+                <div class="dk_simNums"><span>Saque <b>${f(e.lootMSU)}</b></span><span>Destroços <b>${f(e.debrisMSU)}</b>${ctx.countDebris ? '' : ' (não contam)'}</span><span>Perdas <b style="color:#f87171">${f(e.lossMSU)}</b>${e.lossMax ? ` <small>(pior ${f(e.lossMax)}${e.lossP90 && e.lossP90 < e.lossMax ? ` · P90 ${f(e.lossP90)}` : ''})</small>` : ''}</span><span>Deutério <b>${fn(e.fuelDeut)}</b>${ctx.countDebris && e.recFuelDeut > 0 ? ` + <b>${fn(e.recFuelDeut)}</b> a reciclar = <b>${fn(e.fuelDeut + e.recFuelDeut)}</b> <small>(${f((e.fuelMSU || 0) + (e.recFuelMSU || 0))} MSU, já descontado no lucro)</small>` : ''}</span><span>Viagem <b>${hms}</b></span><span>Lucro/h <b>${f(ph)}</b></span><span>Rondas <b>${e.rounds.toFixed(1)}</b>${e.roundsMax ? ` <small>(máx ${e.roundsMax})</small>` : ''}</span>${e.defMSU ? `<span>Defesa destruída <b>${f(e.defMSU)}</b> <small>(70% volta)</small></span>` : ''}</div>
                 ${rDist && e.runs > 1 ? `<div class="dk_simNote">Rondas por simulação: ${rDist}</div>` : ''}
                 ${ctx.techsKnown ? '' : `<div class="dk_simWarn">⚠ Técnicas do defensor desconhecidas: assumi as tuas (Armas/Escudo/Blindagem). O resultado é uma estimativa — se as dele forem mais altas, pode correr pior.</div>`}
                 ${e.recyclers ? (() =>
@@ -27558,7 +27991,11 @@ const CmdShare =
             });
             // frota da conta (planetas + luas) em MSU
             let fleet = 0; P.forEach(p => { for(let id = 202; id <= 219; id++) { if(id == 212 || id == 217) continue; const v = parseInt(p[id]) || 0; if(v) fleet += msuOf(id, v); } });
-            o['Frota da conta MSU'] = Math.round(fleet);
+            // 2.0.27: + frotas em voo (expedições, transportes, ataques) — antes o valor saltava de 1G para 43G conforme as frotas estavam fora ou em casa
+            let flying = 0; const seenF = new Set();
+            Object.values(ogl.cache?.movements || {}).flat().forEach(m => { if(!m || m.from?.anotherPlayer || seenF.has(m.id)) return; seenF.add(m.id); for(let id = 202; id <= 219; id++) { if(id == 212 || id == 217) continue; const v = parseInt(m[id]) || 0; if(v) flying += msuOf(id, v); } });
+            o['Frota da conta MSU'] = Math.round(fleet + flying);
+            o['Frota em voo MSU'] = Math.round(flying);
         } catch(e) { console.warn('partilha expe', e); }
         o['Achado máximo expedição'] = Math.round(ogl.expeditionBreakdown?.auto || 0) || '';
         o['Itens de expedição ativos %'] = ogl.expeditionBreakdown?.items ?? '';
@@ -27740,7 +28177,7 @@ const CmdShare =
                 console.warn('partilha: resposta', r.status, (r.responseText || '').slice(0, 120));
                 if(j) return say(`A folha recusou: ${j.erro || j.error || '?'}`);
                 if(/accounts\.google|signin/i.test(r.finalUrl || r.responseText || '')) return say('A folha pede login: no Apps Script, o acesso tem de estar em “Qualquer pessoa”.');
-                if(r.status == 405 || r.status == 200) return confirmar(r.status);
+                if(r.status == 405 || r.status == 404 || r.status == 200) return confirmar(r.status); // 404 2.0.22: o Tampermonkey segue o redirecionamento do Google com POST e recebe 404/405, mas os dados já ficaram gravados: confirma na folha
                 say(`A folha não respondeu bem (${r.status}).`); },
             onerror:e => { console.warn('partilha: erro', e); say('Não consegui ligar à folha da aliança.'); } });
     },
@@ -27768,9 +28205,9 @@ const CmdGalaxySweep =
 {
     TOKEN:'404-fnf-2026',
     EXPIRY:24 * 3600000,   // dados da aliança expiram ao fim de 24 h
-    SEND_MIN:5 * 60000,    // no máximo 1 envio a cada 5 min
+    SEND_MIN:15 * 60000,   // no máximo 1 envio a cada 15 min (2.0.28: o canal ntfy.sh tem um limite diário de mensagens por ligação)
     FETCH_MIN:10 * 60000,  // no máximo 1 leitura da folha a cada 10 min
-    MAX_ROWS:200,          // teto de linhas por envio
+    MAX_ROWS:120,          // teto de linhas por envio (4 mensagens de 30)
     MAX_LOCAL:5000,        // teto da varredura própria guardada
     HIDE_MS:6 * 3600000,   // «tirar da lista» esconde a linha da aliança 6 h
     // allowlist de campos de uma linha da varredura — a guarda recusa tudo o resto
@@ -27904,52 +28341,96 @@ const CmdGalaxySweep =
         return { token:this.TOKEN, tipo:'varredura', jogador:me.name || '', id:me.id || '', ts:Date.now(), sistemas:rows };
     },
 
+    // 404 2.0.28 · A PARTILHA ESTÁ DENTRO DO 404 COMMAND: já não depende da folha nem do Apps Script.
+    // Canal comum = um tópico privado do ntfy.sh (serviço público de mensagens; o 404 já o usa para os
+    // alertas), com nome derivado do servidor + aliança + chave da aliança — só quem tem o 404 desta
+    // aliança neste servidor o conhece. As mensagens ficam guardadas 12 h no ntfy.sh. Cada envio leva
+    // no máximo 30 linhas por mensagem (limite de 4 KB), só o que mudou, no máximo 1× a cada 5 min.
+    // Continua a valer a REGRA DURA: só dados da vista da galáxia, nunca relatórios de espionagem.
+    NTFY:'https://ntfy.sh',
+    CHUNK:30,
+    KEEP_H:12,
+    topic(ogl)
+    {
+        const srv = (location.host || '').split('.')[0] || 'srv';
+        const ally = this.myAllyId() || 'semAlianca';
+        let h = 0; const t = `${this.TOKEN}|${srv}|${ally}`; for(let i = 0; i < t.length; i++) h = (h * 31 + t.charCodeAt(i)) >>> 0;
+        return `cmd404sw-${srv}-${ally}-${h.toString(36)}`;
+    },
+    pack(r) { return this.FIELDS.map(k => r[k] === undefined ? null : r[k]); },
+    unpack(a) { const o = {}; if(!Array.isArray(a)) return null; this.FIELDS.forEach((k, i) => { if(a[i] !== null && a[i] !== undefined) o[k] = a[i]; }); return this.cleanRow(o); },
+
     send(ogl, force)
     {
         const opt = ogl?.db?.options;
         const say = t => { if(force) try { unsafeWindow.fadeBox?.(t, !t.startsWith('✅')); } catch(e) {} };
         if(!opt?.galaxyShare) return say('Liga primeiro “Partilhar varredura da galáxia com a aliança” e grava.');
-        if(!opt.allyShareUrl) return say('Falta o endereço da folha da aliança.');
+        if(!this.myAllyId()) return say('Sem aliança: a varredura só se partilha dentro de uma aliança.');
         if(!this.guard()) { console.warn('404 varredura: guarda anti-relatórios falhou'); return say('A varredura foi bloqueada pela guarda anti-relatórios.'); }
         const now = Date.now();
         if(!force && this._tryAt && now - this._tryAt < this.SEND_MIN) return; // no máximo 1×/5 min
+        if(this._sending) return;
         const pl = this.payload(ogl);
         if(!pl.sistemas.length) { if(force) say('✅ Varredura já enviada — nada mudou desde o último envio.'); return; }
-        this._tryAt = now;
-        const body = JSON.stringify(pl);
-        const ok = () => { const s = this.lastSent(); const fp = { ...(s.fp || {}) }; pl.sistemas.forEach(r => { fp[r.coords] = this.fingerprint(r); }); this.saveSent({ at:Date.now(), fp }); this._dirty = false; say('✅ Varredura enviada para a folha da aliança.'); };
-        GM_xmlhttpRequest({ method:'POST', anonymous:true, url:opt.allyShareUrl, data:body, headers:{ 'Content-Type':'text/plain;charset=utf-8' },
-            onload:r => { let j = null; try { j = JSON.parse(r.responseText); } catch(e) {}
-                if(j?.ok && j?.tipo == 'varredura') return ok();
-                if(j && j.ok === false) { console.warn('404 varredura: a folha recusou', (r.responseText || '').slice(0, 120)); return say(`A folha recusou a varredura: ${j.erro || j.error || '?'}`); }
-                // sem confirmação da varredura (folha antiga ou redirecionamento sem JSON):
-                // não se marca como enviado — a próxima tentativa reenvia o mesmo.
-                console.warn('404 varredura: sem confirmação', r.status, (r.responseText || '').slice(0, 120));
-                say('A folha não confirmou a varredura (falta actualizar o Apps Script — ver o relatório da 1.0.46).'); },
-            onerror:() => say('Não consegui ligar à folha da aliança.') });
+        this._tryAt = now; this._sending = true;
+        const url = `${this.NTFY}/${this.topic(ogl)}`;
+        const chunks = []; for(let i = 0; i < pl.sistemas.length; i += this.CHUNK) chunks.push(pl.sistemas.slice(i, i + this.CHUNK));
+        const sentRows = [];
+        const next = i =>
+        {
+            if(i >= chunks.length)
+            {
+                this._sending = false;
+                const s = this.lastSent(); const fp = { ...(s.fp || {}) }; sentRows.forEach(r => { fp[r.coords] = this.fingerprint(r); }); this.saveSent({ at:Date.now(), fp }); this._dirty = false;
+                return say(`✅ Varredura partilhada com a aliança (${sentRows.length} posição(ões)).`);
+            }
+            const body = JSON.stringify({ v:1, by:pl.jogador, id:pl.id, ts:pl.ts, r:chunks[i].map(r => this.pack(r)) });
+            GM_xmlhttpRequest({ method:'POST', anonymous:true, url, data:body, headers:{ 'Content-Type':'text/plain;charset=utf-8', 'Cache':'yes' }, timeout:20000,
+                onload:r => { if(r.status >= 200 && r.status < 300) { sentRows.push(...chunks[i]); setTimeout(() => next(i + 1), 1200); } else { this._sending = false; console.warn('404 varredura: envio recusado', r.status); say(r.status == 429 ? 'Muitos envios seguidos — tenta daqui a uns minutos.' : `A partilha recusou o envio (${r.status}).`); if(sentRows.length) { const s = this.lastSent(); const fp = { ...(s.fp || {}) }; sentRows.forEach(x => { fp[x.coords] = this.fingerprint(x); }); this.saveSent({ at:Date.now(), fp }); } } },
+                onerror:() => { this._sending = false; say('Não consegui ligar ao canal de partilha.'); },
+                ontimeout:() => { this._sending = false; say('O canal de partilha demorou demasiado.'); } });
+        };
+        next(0);
     },
 
     fetch(ogl, force)
     {
         const opt = ogl?.db?.options;
-        if(!opt?.galaxyShare) return;
-        if(!opt.allyShareUrl) return;
+        if(!opt?.galaxyShare || !this.myAllyId()) return;
         const now = Date.now();
         if(!force && this._fetchAt && now - this._fetchAt < this.FETCH_MIN) return;
         this._fetchAt = now;
-        const url = `${opt.allyShareUrl}${opt.allyShareUrl.includes('?') ? '&' : '?'}sweep=1`;
+        const url = `${this.NTFY}/${this.topic(ogl)}/json?poll=1&since=${this.KEEP_H}h`;
         GM_xmlhttpRequest({ method:'GET', anonymous:true, url, timeout:20000,
-            onload:r => { let j = null; try { j = JSON.parse(r.responseText); } catch(e) {}
-                if(!(j?.ok && Array.isArray(j.rows))) { this._poolStatus = 'A folha ainda não devolve a varredura (falta actualizar o Apps Script — ver o relatório da 1.0.46).'; return; }
+            onload:r =>
+            {
+                if(!(r.status >= 200 && r.status < 300)) { this._poolStatus = `Não consegui ler a partilha (${r.status}).`; return; }
                 const rows = {};
-                for(const raw of j.rows) { const row = this.cleanRow(raw); if(row && now - (row.seen || 0) <= this.EXPIRY) rows[row.coords] = row; }
+                const me = this.me(ogl).id;
+                (r.responseText || '').split('\n').forEach(line =>
+                {
+                    let m = null; try { m = JSON.parse(line); } catch(e) { return; }
+                    if(m?.event != 'message' || !m.message) return;
+                    let d = null; try { d = JSON.parse(m.message); } catch(e) { return; }
+                    if(!Array.isArray(d?.r)) return;
+                    d.r.forEach(a =>
+                    {
+                        const row = this.unpack(a);
+                        if(!row) return;
+                        if(row.seen > now + 600000) row.seen = now; // relógios adiantados não passam à frente
+                        if(now - (row.seen || 0) > this.EXPIRY) return;
+                        if(!row.by) row.by = d.by || '';
+                        const prev = rows[row.coords];
+                        if(!prev || (row.seen || 0) > (prev.seen || 0)) rows[row.coords] = row;
+                    });
+                });
                 try { GM_setValue(this.poolKey(ogl), JSON.stringify({ fetchedAt:now, rows })); } catch(e) {}
                 this._pool = { fetchedAt:now, rows };
                 this._poolStatus = '';
                 try { ogl._topbar?.renderInactiveFloat?.(); } catch(e) {}
             },
-            onerror:() => { this._poolStatus = 'Não consegui ler a varredura da folha.'; },
-            ontimeout:() => { this._poolStatus = 'A folha demorou demasiado a devolver a varredura.'; } });
+            onerror:() => { this._poolStatus = 'Não consegui ler a partilha da aliança.'; },
+            ontimeout:() => { this._poolStatus = 'A partilha demorou demasiado a responder.'; } });
     },
 
     pool(ogl)
@@ -30358,7 +30839,28 @@ const CmdSettingsSync =
         const options = p.options;
         if(!options || typeof options !== 'object' || Array.isArray(options) || !Object.keys(options).length) throw new Error('não encontrei definições nesse texto');
         if(Object.keys(options).length > 500) throw new Error('esse texto tem definições a mais — não parece uma exportação do 404');
-        Object.entries(options).forEach(([k, v]) => { if(v !== null && !['boolean', 'number', 'string'].includes(typeof v) && (typeof v !== 'object' || Array.isArray(v))) throw new Error(`valor inválido na definição «${k}»`); });
+        // 404 1.0.76: valores legítimos incluem LISTAS e objectos simples — a
+        // validação antiga recusava qualquer array, e há definições que são
+        // listas («expeditionBigShips», «spyTableRules»), por isso importar
+        // uma exportação do próprio 404 falhava sempre. Verificação
+        // recursiva: só passam os tipos que o JSON pode ter (null, booleano,
+        // número, texto, listas e objectos simples, validados por dentro);
+        // funções, undefined, símbolos, bigint, objectos exóticos (Date,
+        // Map, instâncias com protótipo próprio), ciclos e estruturas
+        // absurdas (profundidade/nós a mais) continuam a ser recusados.
+        const okValue = (val, depth, seen, count) =>
+        {
+            if(val === null || typeof val === 'boolean' || typeof val === 'number' || typeof val === 'string') return true;
+            if(typeof val !== 'object' || depth > 10 || seen.has(val)) return false;
+            if(!Array.isArray(val) && Object.getPrototypeOf(val) !== Object.prototype && Object.getPrototypeOf(val) !== null) return false;
+            seen.add(val);
+            const items = Array.isArray(val) ? val : Object.values(val);
+            count.n += items.length;
+            const ok = count.n <= 5000 && items.every(item => okValue(item, depth + 1, seen, count));
+            seen.delete(val);
+            return ok;
+        };
+        Object.entries(options).forEach(([k, v]) => { if(!okValue(v, 0, new Set(), { n:0 })) throw new Error(`valor inválido na definição «${k}»`); });
         const extras = (p.extras && typeof p.extras === 'object' && !Array.isArray(p.extras)) ? p.extras : {};
         // 404 1.0.61: secção PNA — só existe nas exportações da versão 2; nas
         // da versão 1 não vem e a lista local fica intocada (pna = null).
@@ -30823,10 +31325,44 @@ const CmdVersion =
 {
     LOG:
     [
-        { v:'2.0.21', date:'11/12/2026', changes:
+        { v:'1.0.79', date:'13/12/2026', changes:
         [
-            '✅ As definições deixam de perder o visto: o instantâneo das definições passa a gravar a cada alteração, por isso opções como «Passar ao planeta/lua seguinte» já não se desmarcam sozinhas depois de lançar uma expedição.',
-            '🚀 O atalho L das expedições passa a fixar os cargueiros grandes pelo número que existe no planeta/lua — e quando não chegam, completa com cargueiros pequenos.',
+            '👁 Painel de Alvos — nova vista «👁 só espiados»: TODOS os alvos com relatório de espionagem, sem o limite de 150 linhas da vista normal. Era este o resto da queixa «as espiagens não aparecem todas»: com a ordenação por distância, os espiados longe de ti (1:227, 1:375, galáxia 2…) ficavam para lá das 150 linhas mostradas, e um alvo ATIVO espiado nem sequer vive no separador dos Inativos. A vista nova junta inativos e ativos (cada linha marcada «ativo» ou com a letra de inativo) e até alvos que só existem no relatório. Toca na pílula «👁 só espiados» para entrar e sair; a ordenação e o «tirar atacados» continuam a valer, os outros filtros são da vista normal.',
+            '⏳ Pendente registado no CLIQUE: na 1.0.78 o «⏳ pendente» era detectado a partir da lista de movimentos — e ao vivo, no contexto do painel, essa lista estava vazia e o pendente nunca apareceu (o teste ao vivo apanhou-o). Agora o clique no ícone do painel regista o pendente no mesmo instante: envio directo na Galáxia → pendente real já; clique que abre o Envio de Frota → fica uma intenção invisível, que só vira pendente se uma sonda tua para esse alvo for vista nos movimentos, e expira em 10 minutos se o envio não acontecer. O que o clique envia e para onde navega não muda em nada — o registo é um ouvinte acrescentado.',
+            '🏷 Coluna «Recursos» passa a «Saque est.»: auditoria feita ao código — a coluna nunca mostrou os recursos do relatório; mostra o saque ESTIMADO AGORA (recursos do relatório mais recente + produção estimada desde o relatório, pelas minas dele e até ao limite do armazém, × a % de saque). A tabela de espionagem mostra o saque À HORA do relatório, sem crescimento — era por isso que os números diferiam tanto nos relatórios antigos (ex.: 18M no painel contra 1,64M na tabela, para o mesmo relatório de há 1 dia). O título da coluna e a dica da linha passam a dizer isto, e a dica mostra também os valores do relatório (recursos e saque) para poderes conferir. A escolha do relatório já era a mais recente de cada alvo — fica provado por teste nas duas versões.',
+            'O resto fica exactamente como na 1.0.78: espiar directo na Galáxia, «tirar atacados», importar definições e as melhorias do painel incluídos. Sem envios novos, sem pedidos novos.',
+        ] },
+        { v:'1.0.78', date:'13/12/2026', changes:
+        [
+            '⏳ Espiar nos Alvos — CORRIGIDO o «espiei e o relatório não aparece»: a sonda ia e o relatório chegava às Mensagens do jogo, mas o painel continuava a mostrar o alvo como «por espiar». Causa encontrada no código: o ÚNICO caminho que traz um relatório para dentro dos dados do 404 é a leitura das Mensagens — quem espia do painel e não abre as Mensagens nunca o fazia entrar, e a junção que a 1.0.77 fazia ao abrir o painel só junta o que JÁ está guardado. (Não é um erro de chave: coordenadas e tipo planeta/lua batiam certo.)',
+            '⏳ Agora o painel sabe que espieste: a partir dos movimentos que ele já acompanha (as tuas sondas a caminho e de volta), o alvo fica marcado «⏳ pendente» com a hora de chegada da sonda, conta como espiado no contador, e não cai fora do filtro de período por ter sido visto há muito tempo. Se voltares a espiar um alvo com relatório antigo, a linha avisa «re-espiado: relatório novo pendente» e continua a mostrar o anterior.',
+            '⏳ E o painel tenta apanhar o relatório sozinho: acorda na hora de chegada da sonda e volta a juntar os dados guardados sem a trava de 30 s (mais 3 tentativas, 1 min depois) — se o relatório já tiver entrado (por exemplo, Mensagens abertas noutro separador), os valores aparecem sem tocares em nada. O que continua a faltar, por decisão que é tua: o relatório SÓ entra nos dados guardados quando as Mensagens do jogo são abertas — lê-lo directamente sem abrires as Mensagens seria um pedido novo ao jogo que o 404 nunca fez, e não foi acrescentado. Abrir Mensagens → Espionagem uma vez faz o painel ler o relatório logo.',
+            'O resto fica exactamente como na 1.0.77: espiar directo na Galáxia, «tirar atacados», importar definições e as melhorias do painel incluídos. Sem envios novos, sem pedidos novos.',
+        ] },
+        { v:'1.0.77', date:'12/12/2026', changes:
+        [
+            '🎯 Painel de Alvos — os dados passam a ser os mesmos em qualquer página: ao vivo, a Galáxia mostrava 19 espiados e as Mensagens 22 para os mesmos alvos, porque os relatórios mais recentes só entravam na tabela quando as Mensagens eram lidas. Agora, ao abrir o painel, o 404 junta primeiro o que já tem guardado (a base gravada e as mensagens guardadas, como o simulador já fazia) — sem ir à rede nem ler mensagens por sua iniciativa.',
+            '🎯 Painel de Alvos — o período («último dia», «3 dias», …) media há quanto tempo o alvo foi VISTO, e um relatório de 4 dias ficava no «último dia» se o alvo tivesse sido varrido há pouco. Agora mede a idade do RELATÓRIO nos alvos espiados, e há quanto tempo o alvo foi visto nos que ainda não foram espiados — que é o que o seletor dá a entender. O contador acompanha a lista.',
+            '⭐ «Melhor alvo» passa a explicar-se: além da moldura laranja, aparece uma linha a dizer qual é o alvo e porquê — o maior saque entre os seguros (sem frota, defesa até 30% do saque, relatório com menos de 6 h, sem ataque teu a caminho), com o saque, a defesa e a idade do relatório do vencedor. Um alvo com mais saque mas fora destes critérios não entra — era essa a parte que ninguém percebia.',
+            '📡 Aviso da varredura da aliança só quando interessa: com a partilha da varredura desligada (é uma opção tua, desligada por omissão), o painel deixa de mostrar qualquer linha sobre ela. Ligada e ainda sem dados da folha, o aviso fica. O estado completo continua nas Definições. (A parte da folha que recebe e devolve a varredura continua por fazer fora do script — é o que falta para a função em si.)',
+            '🔒 Lista «📌 A fazer»: um centro de pesquisa de forma de vida guardado na lista passa a mostrar «🔒 bloqueado até HH:MM» quando há uma pesquisa de forma de vida a correr nesse planeta — era a única vista que ainda o apresentava como pronto a começar; as outras (selos, fila, melhor retorno) já marcavam o bloqueio desde a 1.0.68.',
+            '🚀 Envio de frota: volta uma «falta no destino» mínima e honesta — quando o destino é um planeta/lua TEU com Todolist, o rótulo da barra de capacidade diz quanto falta lá para essa lista (custos da lista menos o stock guardado desse corpo), ou que já lá está tudo; e se a Todolist estiver no outro corpo das mesmas coordenadas, avisa («a Todolist está na LUA — o destino escolhido é o planeta»). Nas tentativas da 1.0.68/1.0.69 os planos eram lidos da lista da Central, que estava vazia, e a linha nunca apareceu; agora a fonte é a Todolist do próprio corpo e o canal é o rótulo que já se vê. Sem plano nesse corpo, nada muda.',
+            '↺ Retorno explicado em mais sítios: os selos de retorno nas páginas do jogo (⭐ e os cinzentos) e o retorno das linhas «📌 A fazer» ganham a explicação da base — custo em MSU ÷ ganho de produção por dia, com o tempo de obra incluído, calculado sobre a produção ACTUAL do planeta; e porque pode mudar entre leituras (itens que acabam, rastejadores, filas a andar). As fórmulas não mudam; nas linhas da fila da Amortização a explicação já existia.',
+            'O resto fica exactamente como na 1.0.76: espiar nos Alvos, «tirar atacados» e importar definições incluídos, à espera do mesmo teste ao vivo.',
+        ] },
+        { v:'1.0.76', date:'12/12/2026', changes:
+        [
+            '💾 Importar definições CORRIGIDO: importar uma exportação do próprio 404 falhava sempre com «valor inválido na definição expeditionBigShips» — a validação recusava qualquer definição guardada como LISTA, e há definições que são listas (as naves grandes permitidas nas expedições e as regras da tabela de espionagem). Agora listas e objectos simples passam pela validação como deve ser; valores que não podem vir de uma exportação verdadeira (funções e afins) continuam a ser recusados, e a importação continua atómica: se algo estiver mal, as tuas definições actuais não são tocadas. Todo o resto fica exactamente como na 1.0.75 (espiar nos Alvos e «tirar atacados» incluídos — ainda a aguardar o teste ao vivo).',
+        ] },
+        { v:'1.0.75', date:'12/12/2026', changes:
+        [
+            '👁 Espiar nos Alvos — CORRIGIDO A SÉRIO (a 1.0.74 falhou o teste ao vivo de hoje nas três frentes). (1) SONDAS: o clique chamava a função de espionagem do jogo SEM o número de sondas — o pedido saía com 0 naves e o jogo respondia «Não escolheste quaisquer naves!». No OGLight, quem põe a contagem no pedido é uma intercepção que a 1.0.66 tinha removido do 404; ela volta, reduzida ao mínimo: só pedidos de espionagem que saiam sem contagem levam o teu número de sondas configurado, e o pedido do jogo segue intacto (nada é abortado, posto em fila ou reenviado). A contagem vai também no próprio clique, como nos botões do jogo. (2) MENSAGENS: nas Mensagens o clique não fazia nada — a função do jogo existe lá também, mas não envia fora da Galáxia; agora a decisão é pela página: espiar directo SÓ na Galáxia, nas outras páginas o ícone abre o Envio de Frota como antes.',
+            '⚔ «Tirar atacados» — CORRIGIDO A SÉRIO: ao vivo, a pílula não mostrava contagem e não tirava o Admiral Cassini. Causa: o «ataque a caminho» era calculado a partir de registos indirectos (envios guardados deste aparelho e uma loja actualizada por um temporizador de fundo que o modo seguro desliga) — com essas fontes vazias, contava 0. Agora o painel lê também directamente a lista de movimentos que ele próprio mantém, e ao abrir pede ao jogo a lista de movimentos actualizada e redesenha se a contagem mudar. Contagem (N) e filtro usam a mesma medida, como já acontecia desde a 1.0.74.',
+        ] },
+        { v:'1.0.74', date:'12/12/2026', changes:
+        [
+            '👁 Espiar nos Alvos COMO O OGLIGHT — os ícones de planeta/lua voltam a espiar como no OGLight atual (o tolerado): com o jogador conhecido, um clique chama a função de espionagem do próprio jogo (1 clique = 1 alvo, como na Galáxia); onde essa função não existe (por exemplo nas Mensagens), o clique abre o Envio de Frota apontado ao alvo. Sem filas, sem espiar em lote e sem nada enviado em fundo — o «re-espiar 10» NÃO volta. (Desde a 1.0.66 estes ícones só abriam o envio, sem missão nem sondas — parecia que não faziam nada.)',
+            '⚔ «Tirar atacados» AGORA É UM INTERRUPTOR — antes era uma ação escondida atrás de uma janela de confirmação: clicavas, confirmavas, e os alvos ficavam escondidos por 6 horas sem nenhum estado visível nem forma de desligar (no teste ao vivo de hoje o clique não tirou o Admiral Cassini da lista, e a contagem (1) contava até alvos fora da lista visível). Agora é uma pílula como as outras: ligada, os alvos com ataque teu a caminho (ou atacados na última hora) saem da lista e do contador; desligada, voltam logo. E a contagem (N) passa a contar exactamente os alvos que o interruptor tira desta lista.',
         ] },
         { v:'1.0.73', date:'11/12/2026', changes:
         [
@@ -31758,6 +32294,7 @@ const CmdBest =
             const tag = document.createElement('span');
             tag.className = 'dk_bestTag';
             tag.textContent = li._dkPay.text;
+            tag.title = 'Retorno = custo em MSU ÷ ganho de produção por dia em MSU, já com o tempo de pesquisa/construção incluído. A base é a produção ACTUAL deste planeta (minas, edifícios e pesquisas de forma de vida, plasma, rastejadores, staff e classe; os itens não contam, porque acabam) — por isso o número pode mudar entre leituras: itens que acabam, rastejadores e filas a andar mudam a produção.'; // 404 1.0.77: a base do retorno explica-se no selo (nas linhas da fila da Amortização já havia esta explicação; nos selos das páginas do jogo não)
             li.appendChild(tag);
         });
         // 404 5.5.0.012: todas as outras evoluções com retorno calculado ficam com uma etiqueta cinzenta com os dias
@@ -31770,6 +32307,7 @@ const CmdBest =
             const tag = document.createElement('span');
             tag.className = 'dk_bestTag dk_bestOther';
             tag.textContent = li._dkPay.text;
+            tag.title = 'Retorno = custo em MSU ÷ ganho de produção por dia em MSU, já com o tempo de pesquisa/construção incluído. A base é a produção ACTUAL deste planeta (minas, edifícios e pesquisas de forma de vida, plasma, rastejadores, staff e classe; os itens não contam, porque acabam) — por isso o número pode mudar entre leituras: itens que acabam, rastejadores e filas a andar mudam a produção.'; // 404 1.0.77: idem selos principais
             li.appendChild(tag);
         });
         // 404 1.0.68 · nenhum cartão fica sem explicação: os que não receberam selo de
@@ -31778,12 +32316,30 @@ const CmdBest =
         // 404 tem: centro de pesquisa LF bloqueado por uma pesquisa FV a correr neste
         // planeta → «bloqueado até HH:MM»; edifício LF escondido pela definição de raça
         // → «raça filtrada»; o resto → «a medir» (ainda sem retorno calculado aqui).
+        const fn0 = n => Math.round(n).toLocaleString('pt-PT');
         items.forEach(li =>
         {
             if(li.querySelector('.dk_bestTag')) return;
             const tid = +li.dataset.technology;
             const o = opts.find(x => +x.techID == tid && (comp == 'research' || String(x.planetID) == pid));
             let why = 'a medir';
+            // 404 2.0.25 · Instalações sem ganho de produção (fábricas, hangar, laboratório, silo, terra-formador, estaleiro,
+            // depósito) não têm retorno a medir — «a medir» em todas parecia um erro. O Sensor de Anomalia Interestelar (45)
+            // dá lítio e mais anomalias: diz o nível e o lítio/h quando há tabela.
+            if(!o && comp == 'facilities')
+            {
+                const tag = document.createElement('span');
+                tag.className = 'dk_bestTag dk_bestOther dk_bestWhy';
+                if(tid == 45)
+                {
+                    const lv = parseInt(d[45]) || 0, lih = CmdOrion.LITHIUM_PER_H?.[lv + 1];
+                    tag.textContent = lv ? `🛰 SAI${lih ? ` · nv ${lv + 1}: ${fn0(lih)} lítio/h` : ''}` : '🛰 SAI · constrói o nv 1';
+                    tag.title = 'Sensor de Anomalia Interestelar: cada nível aumenta o lítio/h da conversão e o nível máximo das anomalias (o teto da conta é a soma dos SAI dos planetas). Não tem retorno em recursos.';
+                }
+                else { tag.textContent = 'instalação'; tag.title = 'Instalação: não produz recursos, por isso não tem retorno em MSU/dia (acelera construções, frota ou pesquisas).'; }
+                li.appendChild(tag);
+                return;
+            }
             if(o && o.centreBlockedUntil > Date.now()) why = `🔒 bloqueado até ${new Date(o.centreBlockedUntil).toLocaleTimeString('pt-PT', { hour:'2-digit', minute:'2-digit' })}`;
             else if(o && o.isLf && !o.isLfResearch && !mecha) why = 'raça filtrada';
             const tag = document.createElement('span');
@@ -32384,6 +32940,32 @@ const CmdOrion =
         try
         {
             const patch = this.extractOrionPatch(document, ogl);
+            // 404 2.0.25 · taxa de lítio/h do planeta aberto, lida do formulário (vale para qualquer nível de SAI, não só 28–42)
+            try
+            {
+                const t = (document.querySelector('#content, #middle') || document.body).innerText || '';
+                const m = t.match(/Lítio\/hora\s*Duração\s*Acç?ão\s*\S+\s*(\d+)\s*%\s*([\d.]+)\s*([\d.]+)/i);
+                const pid = String(ogl.currentPlanet?.obj?.id || '');
+                const lvl = parseInt(ogl.db.myPlanets?.[pid]?.[45]) || 0;
+                if(m && pid && lvl && +m[1] > 0) { const lih = this.ptNum(m[3]); if(lih > 0) { const cur = this.loadSnap(ogl) || {}; patch.liveRates = { ...(cur.liveRates || {}), [pid]:{ level:lvl, rate:Math.round(lih * 100 / +m[1]), at:Date.now() } }; } }
+            }
+            catch(e) {}
+            // 404 2.0.25 · Centro de Controlo: níveis e bloqueios lidos dos cartões (o texto não tem «Nível N», por isso o nível do Centro de Recuperação ficava vazio)
+            try
+            {
+                const li = document.querySelectorAll('li.technology[data-technology^="400"]');
+                if(li.length && patch.cc)
+                {
+                    li.forEach(e =>
+                    {
+                        const id = +e.dataset.technology, lv = parseInt(e.querySelector('.level')?.textContent) || 0, locked = e.dataset.status == 'disabled';
+                        const need = parseInt(((e.innerText || '').match(/nível\s*(\d+)\s*ou superior/i) || [])[1] || '') || null;
+                        if(id == 4001) { patch.cc.recovery.level = lv; patch.cc.recovery.bonus = +(lv * 0.2).toFixed(1); }
+                        else patch.cc.locked[id] = locked ? { locked:true, need:need || (this.CC_BUILDINGS.find(b => b.id == id)?.need ?? null) } : { locked:false, level:lv };
+                    });
+                }
+            }
+            catch(e) {}
             if(Object.keys(patch).length) this.saveSnap(ogl, patch);
             this.renderLithiumHint(ogl);
         }
@@ -32489,7 +33071,7 @@ const CmdOrion =
         {
             Object.values(ogl.db.myPlanets || {}).filter(p => p && p.type != 'moon').forEach(p =>
             {
-                const lv = parseInt(p[4000]) || 0;
+                const lv = parseInt(p[45]) || parseInt(p[4000]) || 0; // 404 2.0.25: o Sensor de Anomalia Interestelar é o 45 das Instalações (confirmado ao vivo)
                 if(lv > 0 && lv <= 200) out.sai[p.id] = lv;
                 const cc = {};
                 for(let id = 4001; id <= 4007; id++) { const v = parseInt(p[id]) || 0; if(v > 0 && v <= 200) cc[id] = v; }
@@ -32509,14 +33091,16 @@ const CmdOrion =
     {
         try
         {
-            const rate = this.LITHIUM_PER_H[saiLevel];
-            if(!rate) return { ok:false, reason:'taxa fora da tabela do jogo (28–42)' };
+            let rate = this.LITHIUM_PER_H[saiLevel];
+            if(!rate) { const lr = this.loadSnap(ogl)?.liveRates?.[planetId]; if(lr && lr.rate > 0) rate = lr.rate; } // 2.0.26: a taxa lida ao vivo vale mesmo que o nível guardado noutro sítio esteja desatualizado // 404 2.0.25: taxa lida ao vivo no separador «Produção de Lítio»
+            if(!rate) return { ok:false, reason:'taxa fora da tabela do jogo (28–42) — abre «Produção de Lítio» neste planeta uma vez' };
             const d = ogl.db.myPlanets?.[planetId] || {};
             let prod = null;
             try { const m = ogl._account?.prodModel?.(planetId, d.coords); if(m?.total) prod = m.total; } catch(e) {}
             const hasStock = (parseInt(d.metal) || 0) > 0 || (parseInt(d.crystal) || 0) > 0 || (parseInt(d.deut) || 0) > 0;
             if(!prod || (['metal', 'crystal', 'deut'].every(r => !(prod[r] > 0)) && !hasStock)) return { ok:false, reason:'sem dados de produção — abre o Império para o 404 ler as minas' };
             const resName = { metal:'Metal', crystal:'Cristal', deut:'Deutério' };
+            const FACT = { metal:3, crystal:2, deut:1 }; // 404 2.0.25: o jogo cobra lítio × 3 em metal, × 2 em cristal, × 1 em deutério (antes assumia 1:1)
             const stock = { metal:parseInt(d.metal) || 0, crystal:parseInt(d.crystal) || 0, deut:parseInt(d.deut) || 0 };
             const msuW = (() => { try { return CmdGains.w(ogl); } catch(e) { return [1, 1.5, 3]; } })();
             const msuOf = r => r == 'metal' ? msuW[0] : r == 'crystal' ? msuW[1] : msuW[2];
@@ -32525,17 +33109,18 @@ const CmdOrion =
             {
                 const ph = prod[r] || 0;
                 const st = stock[r] || 0;
-                let pct = ph > 0 ? Math.min(100, Math.floor(ph / rate * 100)) : 0;
+                const need = rate * FACT[r]; // recurso gasto por hora a 100%
+                let pct = ph > 0 ? Math.min(100, Math.floor(ph / need * 100)) : 0;
                 let hours = null;
-                if(pct < 100 && ph < rate && st > 0)
+                if(pct < 100 && ph < need && st > 0)
                 {
-                    hours = st / (rate - ph);
+                    hours = st / (need - ph);
                     if(hours >= 24) pct = 100;
                 }
                 if(pct <= 0) return;
                 const lih = Math.floor(rate * pct / 100);
-                const cand = { resource:r, resourceName:resName[r], pct, lithiumPerHour:lih, costPerHour:lih, prodPerHour:Math.round(ph), stock:st, hoursAt100:(hours !== null ? Math.round(hours) : null), msuPerHour:Math.round(lih * msuOf(r)) };
-                if(!best || cand.lithiumPerHour > best.lithiumPerHour || (cand.lithiumPerHour == best.lithiumPerHour && cand.msuPerHour < best.msuPerHour)) best = cand;
+                const cand = { resource:r, resourceName:resName[r], pct, lithiumPerHour:lih, costPerHour:lih * FACT[r], prodPerHour:Math.round(ph), stock:st, hoursAt100:(hours !== null ? Math.round(hours) : null), msuPerHour:Math.round(lih * FACT[r] * msuOf(r)) };
+                const stH = c => c.stock / Math.max(1, c.costPerHour - c.prodPerHour); if(!best || cand.lithiumPerHour > best.lithiumPerHour || (cand.lithiumPerHour == best.lithiumPerHour && (cand.msuPerHour < best.msuPerHour || (cand.msuPerHour == best.msuPerHour && stH(cand) > stH(best))))) best = cand;
             });
             if(!best) return { ok:false, reason:'a produção não sustenta uma conversão neste momento' };
             return { ok:true, ...best, rate };
@@ -32546,8 +33131,8 @@ const CmdOrion =
     // 404 1.0.43 · os níveis lidos nas Instalações (snap.saiLevels, verificados na «Verificação») ganham à inferência do Império
     lithiumSuggestions(ogl, emp, snap)
     {
-        const levels = { ...(emp?.sai || {}), ...(snap?.saiLevels || {}) };
-        if(snap?.saiLevel && snap?.saiPlanet) levels[snap.saiPlanet] = snap.saiLevel;
+        const levels = { ...(emp?.sai || {}) }; Object.entries(snap?.saiLevels || {}).forEach(([k, v]) => { if(!(levels[k] >= v)) levels[k] = v; }); // 2.0.26: os níveis só sobem — fica o maior entre o Império e o painel (uma leitura antiga do painel já não tapa o Império)
+        if(snap?.saiLevel && snap?.saiPlanet && !(levels[snap.saiPlanet] >= snap.saiLevel)) levels[snap.saiPlanet] = snap.saiLevel;
         const ids = Object.keys(levels);
         if(!ids.length) return { list:[], reason:'níveis de SAI por ler — abre o Império' };
         const pn = id => { try { const ap = (ogl.account?.planets || []).find(p => p.id == id); return ap ? (CmdLFView.pn(ogl, ap) || ap.name || '') : ''; } catch(e) { return ''; } };
