@@ -1149,6 +1149,7 @@ class OGLight
                     galaxyRight: 'd',
                     galaxyReload: 'f',
                     galaxySpySystem: 'r',
+                    galaxyDiscovery: 'u', // 2.0.33: carrega no botão «Descobertas» do próprio jogo (1 tecla = 1 clique teu)
                     showMenuResources: 'v',
                 }
             }
@@ -3724,6 +3725,7 @@ class LangManager extends Manager
             expeditionLC:"Expedição com cargueiros grandes",
             expeditionPF:"Expedição com exploradoras",
             galaxySpySystem:"Espiar o sistema",
+            galaxyDiscovery:"Descobertas do sistema",
             collectLinked:"Recolher para o planeta/lua ligado",
             keyboardActions:"Teclas de atalho",
             enableNotifications:"Ativar notificações",
@@ -3906,6 +3908,7 @@ class LangManager extends Manager
             expeditionLC:"Expédition au grand transporteur",
             expeditionPF:"Expédition à l'éclaireur",
             galaxySpySystem:"Espionnage du système",
+            galaxyDiscovery:"Découvertes du système",
             collectLinked:"Rapatrier vers les planètes/lunes liée",
             keyboardActions:"Raccourcis clavier",
             enableNotifications:"Activer les notifications",
@@ -4032,6 +4035,7 @@ class LangManager extends Manager
             expeditionLC:"Großer Transporter Expedition",
             expeditionPF:"Pathfinder Expedition",
             galaxySpySystem:"System Spionage",
+            galaxyDiscovery:"System-Entdeckungen",
             collectLinked:"Sammle zu verlinktem Planet/Mond",
             keyboardActions:"Tastatureinstellungen",
             expeditionValue:"Expedition Maximalwert",
@@ -4142,6 +4146,7 @@ class LangManager extends Manager
             expeditionLC:'Αποστολή με μεγάλα μεταγωγικά',
             expeditionPF:'Αποστολή με pathfinder',
             galaxySpySystem:"Κατασκοπεία συστήματος",
+            galaxyDiscovery:"Ανακαλύψεις συστήματος",
             collectLinked:"Συλλογή στο συνδεδεμένο πλανήτη/φεγγάρι",
             keyboardActions:"Ρυθμίσεις πληκτρολογίου",
             expeditionValue:"Αξία αποστολής",
@@ -19152,6 +19157,18 @@ class ShortcutManager extends Manager
             this.add('galaxyRight', () => { submitOnKey('ArrowRight');return false; });
             this.add('galaxyReload', () => { submitForm();return false; });
             this.add('galaxySpySystem', () => { document.querySelector('.spysystemlink').click();return false; });
+            // 404 2.0.33 (pedido do Mike na aliança): tecla U / botão = carregar no botão «Descobertas» DO JOGO no sistema aberto.
+            // Igual ao R (espiar o sistema): 1 tecla tua = 1 clique no botão do próprio jogo. NÃO é o atalho antigo
+            // (sendSystemDiscoveryMission por API, retirado na 1.0.66): não envia nada sozinho nem passa de sistema.
+            this.add('galaxyDiscovery', () =>
+            {
+                const btn = document.querySelector('.systemDiscoveryLink, a[onclick*="ystemDiscovery"], button[onclick*="ystemDiscovery"], [data-action*="ystemDiscovery"]')
+                    || [...document.querySelectorAll('#galaxyHeader a, #galaxyHeader button, .galaxyHeader a, .galaxyHeader button, #galaxycomponent a.btn_blue, #galaxycomponent button.btn_blue, a.btn_blue, button.btn_blue')]
+                        .find(b => b.offsetParent && /descobert|discover|entdeck|découvert|ανακάλυψ/i.test(b.textContent || b.title || ''));
+                if(btn) btn.click();
+                else { try { fadeBox('404: botão «Descobertas» do jogo não encontrado neste sistema', true); } catch(e) {} }
+                return false;
+            });
         }
         // 404 1.0.66: a página de movimentos já não tem atalhos — «recolher a primeira/
         // última frota» clicava nos links de recolha por ti (clique automático); recolher
