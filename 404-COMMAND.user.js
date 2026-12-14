@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.32
+// @version         2.0.33
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND (aliança 404 · Fleet Not Found, baseado no OGLight 5.4.3, MIT): expedições, amortização em MSU, alvos e espionagem, simulador, comparador da aliança e partilha diária com a folha da aliança
@@ -1090,6 +1090,7 @@ class OGLight
                 orionShowCard: true, // 404 1.0.37: mostrar o cartão SAI / Orion na Central 404
                 cmdSafeMode: true,
                 lfBuildRace: 0,
+                evoGoal: 3, // 404 2.0.33: objetivo da evolução (1 produção, 2 expedições, 4 frota — soma)
                 attackNoDeathStar: true,
                 expeditionShipRatio: 100,
                 displayPlanetTimers: false,
@@ -3762,6 +3763,8 @@ class LangManager extends Manager
             allyShareUrl:"Endereço da folha da aliança",
             expeditionFillSmallTT:"Ao escolher a expedição com cargueiros grandes, se o planeta não tiver grandes que cheguem para o achado máximo, junta os cargueiros pequenos necessários para a carga que falta (e o contrário quando escolhes pequenos).",
             lfBuildRace:"Sugerir edifícios de forma de vida em",
+            evoGoal:"🎯 Evoluir para",
+            evoGoalTT:"Em que sentido queres evoluir a conta. A Amortização, o Calendário, as Notas e as ⭐ nas páginas só sugerem o que serve o que escolheste, em qualquer planeta e raça. Os edifícios de apoio (população, habitação, comida, centros de pesquisa, energia) aparecem sempre. ⚔ Frota abre a lista de melhorias de naves na Amortização.",
             lfBuildRaceTT:"A Amortização, o Calendário e os destaques nas páginas só sugerem edifícios de forma de vida nos planetas desta raça. Nos outros planetas sugerem só pesquisas. 0 = sugere em todos.",
             attackNoDeathStar:"Nunca atacar com Estrelas da Morte",
             cmdSafeMode:"🛡 Modo seguro (só lê dados quando mudas de página)",
@@ -6063,7 +6066,7 @@ class TopbarManager extends Manager
         [
             'allyShare', 'galaxyShare', 'pnaList',
             'defaultShip', 'smartCargo', 'smartCargoFuel', 'defaultMission', 'profileButton',
-            'resourceTreshold', 'cmdSafeMode', 'lfBuildRace', 'attackNoDeathStar', 'msu', 'sim', 'converter', 'useClientTime', 'keyboardActions',
+            'resourceTreshold', 'cmdSafeMode', 'evoGoal', 'attackNoDeathStar', 'msu', 'sim', 'converter', 'useClientTime', 'keyboardActions',
             'showMenuResources', 'dkDayAuto', /*'tooltipDelay',*/ 'shortcutsOnRight', 'sidePanelOnLeft', 'disablePlanetTooltips', 'reduceLargeImages', 'colorblindMode', 'displayPlanetTimers', 'attackAlertPolling', 'spyIndicatorDelay',
             'expeditionValue', 'expeditionRandomSystem', 'expeditionRedirect', 'expeditionSimpleKeys', 'expeditionFillSmall', 'autoNotifyExpeditions', 'expeditionBigShips',
             'expeditionShipRatio', 'ignoreExpeShipsLoss', 'ignoreConsumption',
@@ -6222,6 +6225,31 @@ class TopbarManager extends Manager
                         this.ogl.db.options[opt] = input.value.match(/^[0-9]*[.]?[0-9]+:[0-9]*[.]?[0-9]+:[0-9]*[.]?[0-9]+$/)[0];
                     }
                 }});
+            }
+            else if(opt == 'evoGoal')
+            {
+                // 404 2.0.33: em vez da raça, o sentido em que a conta evolui (podes marcar vários)
+                label.innerHTML = '';
+                const box = Util.addDom('span', { parent:label, style:'display:inline-flex;gap:4px;flex-wrap:wrap' });
+                const draw = () =>
+                {
+                    box.innerHTML = '';
+                    const m = CmdGoal.mask(this.ogl);
+                    CmdGoal.BITS.forEach(([bit, txt]) =>
+                    {
+                        const on = !!(m & bit);
+                        Util.addDom('span', { parent:box, child:(on ? '✔ ' : '') + txt, title:CmdGoal.HELP[bit], style:`cursor:pointer;padding:2px 7px;border-radius:6px;font-weight:700;${on ? 'background:#ea580c;color:#fff' : 'background:rgba(255,255,255,.08);color:#cbd5e1'}`, onclick:() =>
+                        {
+                            const nm = CmdGoal.mask(this.ogl) ^ bit;
+                            if(!nm) return; // fica sempre pelo menos um
+                            this.ogl.db.options.evoGoal = nm;
+                            this.ogl.db.options.evoGoalSet = Date.now();
+                            try { this.ogl._account.upgradeCache = null; } catch(e) {}
+                            draw();
+                        } });
+                    });
+                };
+                draw();
             }
             else if(opt == 'lfBuildRace')
             {
@@ -12592,7 +12620,7 @@ class AccountManager extends Manager
         // 5.5.0.033: como o OGame Tracker — todas as evoluções da conta (minas, pesquisas, forma de vida, expedições), pelo retorno.
         // O modo 🚀 Expedições filtra só as de expedição. Regra opcional: edifícios de forma de vida só numa raça.
         const lfRaceAm = parseInt(this.ogl.db.options.lfBuildRace) || 0;
-        const options = allUpgradeOptions.filter(o => isFinite(o.days) && !(o.isLf && !o.isLfResearch && lfRaceAm && parseInt(this.ogl.db.myPlanets?.[o.planetID]?.lifeform) != lfRaceAm)).sort(byPayback);
+        const options = allUpgradeOptions.filter(o => isFinite(o.days) && CmdGoal.ok(this.ogl, o)).sort(byPayback); // 2.0.33: objetivo da evolução em vez da raça
         const bodies = this.amortBodies();
         const bodyLabel = id => { const b = bodies.find(x => x.id == id); return b ? `${b.type == 'moon' ? '🌙 ' : ''}${b.name} [${b.coords}]` : ''; };
         // 404 5.4.3.99: planeta de cada sugestão em destaque, com uma cor fixa por planeta (a mesma em todas as listas)
@@ -12669,11 +12697,12 @@ class AccountManager extends Manager
 
         try { root.prepend(CmdHub.bar(this.ogl, view == 'ai' ? 'ai' : 'amort')); } catch(e) {}
         const seg = Util.addDom('div', { class:'dk_seg', parent:root });
-        [['ai', '🧠 404 AI'], ['report', '📋 Relatório IA'], ['queue', `Fila de amortização${todo.length ? ` · ${todo.length} a fazer` : ''}`], ['plan', '📅 Calendário'], ['idle', '💤 Recursos parados'], ['prod', 'Produção'], ['race', '🔄 Trocar espécie'], ['send', '🚚 Envio rápido'], ['ally', '🤝 Aliança']].forEach(([id, label]) =>
+        [['ai', '🧠 404 AI'], ['report', '📋 Relatório IA'], ['queue', `Fila de amortização${todo.length ? ` · ${todo.length} a fazer` : ''}`], ['plan', '📅 Calendário'], ['idle', '💤 Recursos parados'], ['prod', 'Produção'], ['race', '🔄 Trocar espécie'], ['send', '🚚 Envio rápido'], ['ally', '🤝 Aliança'], ...((CmdGoal.mask(this.ogl) & 4) ? [['fleet', '⚔ Frota']] : [])].forEach(([id, label]) =>
         {
             Util.addDom('div', { parent:seg, class:view == id ? 'dk_on' : '', child:label, onclick:() => { this.amortView = id; this.openAmort(); } });
         });
         // 404 5.4.3.167: o Otimizador passa a viver dentro da Amortização (escolhe as techs; a Amortização diz o que subir)
+        Util.addDom('div', { parent:seg, child:`🎯 ${CmdGoal.label(CmdGoal.mask(this.ogl))}`, title:'Em que sentido a conta está a evoluir (muda em Definições › Geral › 🎯 Evoluir para)', onclick:() => { try { this.ogl.db.configState = Object.assign(this.ogl.db.configState || {}, { general:true }); this.ogl._topbar.openSettings(); } catch(e) {} } });
         Util.addDom('div', { parent:seg, child:'🧬 Otimizador', title:'Que tecnologias de forma de vida ter em cada espaço (e se compensa reiniciar). A Amortização usa estes dados.', onclick:() => { try { CmdLF.open(this.ogl); } catch(e) { cmdShowError('otimizador', e); } } });
 
         const costHtml = c => `<div class="dk_cost"><span class="dk_m">${f(c.metal)}</span><span class="dk_c">${f(c.crystal)}</span><span class="dk_d">${f(c.deut)}</span></div>`;
@@ -12949,6 +12978,11 @@ class AccountManager extends Manager
             }
         }
 
+        if(view == 'fleet')
+        {
+            try { CmdGoal.fleetPanel(this.ogl, root); } catch(e) { console.warn('404 frota', e); Util.addDom('div', { class:'dk_note', parent:root, child:'Não deu para montar a lista de frota: ' + (e?.message || e) }); }
+        }
+
         if(view == 'report')
         {
             const panel = Util.addDom('div', { class:'dk_panel', parent:root });
@@ -13042,7 +13076,7 @@ class AccountManager extends Manager
             allUpgradeOptions.forEach(o =>
             {
                 if(!(o.gainMSUPerDay > 0) || !isFinite(o.costMSU) || o.awaiting || o.coords == 'todos') return;
-                if(o.isLf && !o.isLfResearch && !isMechaPl(o.planetID)) return; // opção: edifícios LF só numa raça
+                if(!CmdGoal.ok(this.ogl, o)) return; // 2.0.33: só o que serve o objetivo escolhido
                 const k = `${o.planetID}:${o.techID}`;
                 if(cands.has(k)) return;
                 const lv = parseInt(o.level) || 0;
@@ -25268,6 +25302,103 @@ const CmdSim =
 // Valores das pesquisas/edifícios: ficheiro LFMaster (PTS, "current"). Custos e tempos reais calibrados por planeta
 // com o próprio jogo (página de detalhes da pesquisa em curso). Tudo é só leitura: nada é pesquisado nem trocado.
 // =====================================================================================
+// =====================================================================================
+// 404 COMMAND 2.0.33 · CmdGoal — OBJETIVO DA EVOLUÇÃO
+// Pedido do utilizador (14.12.2026): em vez de escolher a raça onde se constroem edifícios
+// de forma de vida, escolher EM QUE SENTIDO a conta evolui — ⛏ produção de MSU, 🚀 MSU nas
+// expedições, ⚔ frota (mais naves / naves melhoradas). Pode marcar-se mais do que um e
+// mudar-se a qualquer altura (Definições › Geral, ou no tutorial).
+// Cada evolução recebe uma categoria (prod / exp / fleet / apoio). O que é «apoio»
+// (população T2/T3, habitação, comida, centros de pesquisa, energia, armazéns,
+// velocidade de pesquisa) aparece SEMPRE: sem isso nada avança e é o que abre os espaços.
+// A frota não dá MSU por dia, por isso não entra na fila por retorno: tem a sua própria
+// lista (Amortização › ⚔ Frota), ordenada por MSU gastos por cada 1% de ganho.
+// SÓ LEITURA: não constrói, não pesquisa, não clica.
+// =====================================================================================
+const CmdGoal =
+{
+    BITS:[[1, '⛏ Produção'], [2, '🚀 Expedições'], [4, '⚔ Frota']],
+    HELP:{ 1:'Minas, plasma, rastejadores e edifícios/pesquisas de forma de vida que dão metal, cristal ou deutério', 2:'Pesquisas de recursos e naves de expedição, bónus de Descobridor, astrofísica e o caminho para o espaço 18', 4:'Pesquisas de combate e de motores, hiperespaço (carga) e pesquisas de forma de vida que melhoram naves (V2, Remodelação Geral, Sobreaceleração, carga, velocidade)' },
+    // pesquisas de forma de vida que melhoram naves (ids verificados contra CmdLF.T)
+    FLEET:{ 11203:'vel', 11209:'nave', 11210:'nave', 11213:'vel', 11214:'nave', 11215:'nave', 11216:'nave', 12204:'carga', 12208:'nave', 12216:'def', 12217:'esc',
+        13202:'vel', 13205:'nave', 13209:'nave', 13210:'vel', 13212:'nave', 13214:'nave', 13215:'nave', 13216:'nave', 13217:'armas', 13218:'classe',
+        14209:'nave', 14210:'vel', 14214:'carga', 14216:'nave', 14217:'esc' },
+    // pesquisas normais de frota: [metal, cristal, deut base, efeito, %/nível]
+    RES:{ 109:[800, 200, 0, 'ataque', 10], 110:[200, 600, 0, 'escudos', 10], 111:[1000, 0, 0, 'estrutura', 10], 114:[0, 4000, 2000, 'carga', 5],
+        115:[400, 0, 600, 'vel. combustão', 10], 117:[2000, 4000, 600, 'vel. impulso', 20], 118:[10000, 20000, 6000, 'vel. hiperespacial', 30] },
+    RESN:{ 109:'Tecnologia de Armas', 110:'Tecnologia de Escudo', 111:'Tecnologia de Blindagem', 114:'Tecnologia de Hiperespaço', 115:'Motor de Combustão', 117:'Motor de Impulsão', 118:'Propulsão Hiperespacial' },
+    EFF:{ vel:'velocidade', nave:'ataque/escudo/estrutura da nave', carga:'carga', def:'defesas', esc:'escudos', armas:'armas', classe:'bónus da classe General' },
+    mask(ogl) { const v = parseInt(ogl?.db?.options?.evoGoal); return isFinite(v) && v > 0 ? (v & 7) : 3; },
+    label(m) { return this.BITS.filter(([b]) => m & b).map(x => x[1]).join(' + ') || '—'; },
+    cat(o)
+    {
+        const id = +o.techID, nm = String(o.name || '');
+        if(o.isExpedition || id == 124 || /expedi|espaço 18|Descobridor/i.test(nm) || [14204, 14205, 14211, 14215, 14218].includes(id)) return 'exp';
+        if(o.kind == 'mine' || o.kind == 'crawler' || id == 122 || id == 217 || /rastejador/i.test(nm)) return 'prod';
+        if(o.isLfResearch)
+        {
+            const e = (CmdLF.T[id] || [])[7];
+            if(['all', 'metal', 'crystal', 'deut'].includes(e) || id == 12218) return 'prod';
+            if(['expRes', 'expShips', 'expDM', 'cls3'].includes(e)) return 'exp';
+            if(this.FLEET[id]) return 'fleet';
+            return 'apoio';
+        }
+        if(o.isLf && o.kind == 'lfBuilding' && !o.isBoost && (o.gainMSUPerDay || 0) > 0) return 'prod';
+        if(o.isShip || this.RES[id] || [120, 121, 199, 21, 36].includes(id)) return 'fleet';
+        return 'apoio';
+    },
+    ok(ogl, o)
+    {
+        const c = this.cat(o), m = this.mask(ogl);
+        return c == 'apoio' || (c == 'prod' && !!(m & 1)) || (c == 'exp' && !!(m & 2)) || (c == 'fleet' && !!(m & 4));
+    },
+    // lista ⚔ Frota: o que melhora as naves, do que custa menos por cada 1% para o que custa mais
+    fleetRows(ogl)
+    {
+        const ratio = ogl.db.options?.msu || '3:2:1';
+        const msu = (m, c, d) => Util.getMSU(m || 0, c || 0, d || 0, ratio);
+        const pls = (ogl.account?.planets || []).map(ap => ({ ap, d:ogl.db.myPlanets?.[ap.id] })).filter(x => x.d && x.d.type != 'moon');
+        const rows = [];
+        Object.keys(this.RES).forEach(k =>
+        {
+            const id = +k, r = this.RES[id];
+            const lv = Math.max(0, ...pls.map(x => parseInt(x.d[id]) || 0));
+            const f = Math.pow(2, lv);
+            const cost = { metal:r[0] * f, crystal:r[1] * f, deut:r[2] * f };
+            const c = msu(cost.metal, cost.crystal, cost.deut);
+            rows.push({ where:'Conta', name:ogl.db.serverData?.[id] || this.RESN[id], lvl:lv, eff:`+${r[4]}% ${r[3]}`, cost, costMSU:c, perPct:c / r[4], href:`https://${location.host}/game/index.php?page=ingame&component=research` });
+        });
+        pls.forEach(({ ap, d }) =>
+        {
+            const act = d.lfActive || {};
+            Object.keys(act).forEach(k =>
+            {
+                const id = +k; if(!this.FLEET[id]) return;
+                const lv = parseInt(act[k]) || 0, t = CmdLF.T[id]; if(!t) return;
+                const cc = CmdLF.techCost(id, lv + 1);
+                const cost = { metal:cc[0], crystal:cc[1], deut:cc[2] };
+                const c = msu(cost.metal, cost.crystal, cost.deut), pct = t[6] || 0;
+                const name = ogl._dom?.planet?.[ap.id]?._ogl?.name || ap.coords;
+                rows.push({ where:`${name} [${ap.coords}]`, name:String(ogl.db.serverData?.[id] || ogl.db.cmdTechNames?.[id] || CmdLF.nm(id)).replace(/\s+/g, ' ').trim(), lvl:lv,
+                    eff:`+${String(pct).replace('.', ',')}% ${this.EFF[this.FLEET[id]]}`, cost, costMSU:c, perPct:pct > 0 ? c / pct : Infinity, time:CmdLF.techTime(id, lv + 1),
+                    href:`https://${location.host}/game/index.php?page=ingame&component=lfresearch&cp=${ap.id}` });
+            });
+        });
+        return rows.sort((a, b) => a.perPct - b.perPct);
+    },
+    fleetPanel(ogl, root)
+    {
+        const f = n => Util.formatToUnits(n || 0);
+        const panel = Util.addDom('div', { class:'dk_panel', parent:root });
+        Util.addDom('h3', { parent:panel, child:'⚔ Frota · melhorias de naves, da mais barata por cada 1% para a mais cara' });
+        const rows = this.fleetRows(ogl);
+        if(!rows.length) { Util.addDom('div', { class:'dk_empty', parent:panel, child:'Ainda não há dados. Carrega em 🔄 na Amortização e deixa ler as pesquisas de forma de vida.' }); return; }
+        const wrap = Util.addDom('div', { class:'dk_tableWrap', parent:panel });
+        wrap.innerHTML = `<table class="dk_prod"><tr><th>Onde</th><th>Melhoria</th><th>Nível</th><th>Ganho / nível</th><th>Custo</th><th>MSU</th><th>MSU por 1%</th><th></th></tr>${rows.map(r => `<tr><td>${r.where}</td><td>${r.name}</td><td>${r.lvl} → ${r.lvl + 1}</td><td>${r.eff}</td><td><span class="dk_m">${f(r.cost.metal)}</span> · <span class="dk_c">${f(r.cost.crystal)}</span> · <span class="dk_d">${f(r.cost.deut)}</span></td><td>${f(r.costMSU)}</td><td>${isFinite(r.perPct) ? f(r.perPct) : '—'}</td><td><a class="dk_btn dk_go" href="${r.href}">abrir</a></td></tr>`).join('')}</table>`;
+        Util.addDom('div', { class:'dk_note', parent:panel, child:'As pesquisas de forma de vida de naves só sobem no planeta onde estão escolhidas (o Otimizador diz o que ter em cada espaço). Os custos não incluem as reduções da raça. Uma nave melhorada não dá MSU por dia, por isso esta lista não entra na fila por retorno: compara só o preço de cada 1% de ganho.' });
+    },
+};
+
 const CmdLF =
 {
     // id: [metal, cristal, deut base, fator metal, fator cristal, fator deut, bónus/nível (%), efeito, duraçãoBase, fatorDuração, nome EN]
@@ -28767,12 +28898,15 @@ const CmdOnboard =
         const lf = this.lfProgress(ogl);
         let lfScan = null; try { lfScan = CmdLF.load(ogl); } catch(e) {}
         const openAmort = () => { ogl._account.amortView = 'queue'; ogl.db.lastAccountTab = { type:'amort' }; ogl._account.openAmort(); };
+        const gm = CmdGoal.mask(ogl);
+        const goalBtns = CmdGoal.BITS.map(([bit, txt]) => `<span data-goal="${bit}" title="${CmdGoal.HELP[bit]}" style="cursor:pointer;display:inline-block;margin:3px 4px 3px 0;padding:6px 10px;border-radius:9px;font-weight:800;${gm & bit ? 'background:#ea580c;color:#fff' : 'background:rgba(255,255,255,.1);color:#ffedd5'}">${gm & bit ? '✔ ' : ''}${txt}</span>`).join('');
         return [
+            { t:'🎯 Em que sentido queres evoluir', d:`Escolhe um ou mais (podes mudar depois em <b>Definições › Geral › 🎯 Evoluir para</b>):<br>${goalBtns}<br><small>⛏ produção de MSU · 🚀 MSU nas expedições · ⚔ mais frota / naves melhoradas. As sugestões passam a seguir isto em todos os planetas, de qualquer raça.</small>`, ok:!!ogl.db.options?.evoGoalSet, go:['Confirmar a escolha', () => { ogl.db.options.evoGoal = CmdGoal.mask(ogl); ogl.db.options.evoGoalSet = Date.now(); try { ogl._account.upgradeCache = null; } catch(e) {} this.render(ogl); }] },
             { t:'📈 Ler os dados da conta', d:'Abre a&nbsp;<b>Amortização</b>&nbsp;e carrega no botão&nbsp;<b>🔄</b>&nbsp;lá em cima. Espera uns segundos.', ok:cmdDataReady(ogl), go:['Abrir a Amortização', openAmort] },
             { t:'⏳ Ler as pesquisas de forma de vida', d:`Deixa a&nbsp;<b>Amortização</b>&nbsp;aberta: o script lê sozinho cada planeta (~2 s por planeta). <b>${lf.got}/${lf.total}</b> planetas lidos.`, ok:lf.total > 0 && lf.got >= lf.total, go:['Abrir a Amortização', openAmort] },
             { t:'🧬 Analisar no Otimizador', d:'Abre o&nbsp;<b>Otimizador</b>&nbsp;e carrega em&nbsp;<b>🔄 Analisar agora</b>. Espera até acabar.', ok:!!lfScan?.time, go:['Abrir o Otimizador', () => CmdLF.open(ogl)] },
             { t:'🚀 Abrir a página Frota', d:'Abre a&nbsp;<b>Frota</b>&nbsp;uma vez: o script fica com a carga real dos cargueiros (expedições).', ok:(ogl.db.shipsCapacity?.[203] || 0) > 0, go:['Abrir a Frota', () => { location.href = `https://${location.host}/game/index.php?page=ingame&component=fleetdispatch&cp=${ogl.account?.currentPlanetID || ''}`; }] },
-            { t:'⚙ Escolher as tuas definições', d:'Abre as definições e escolhe como preferes jogar:<br>• <b>Geral › Sugerir edifícios de forma de vida em</b>: todas as raças ou só uma (ex.: só Mechas, se só constróis edifícios lá)<br>• <b>Geral › Modo seguro</b>: deixa ligado<br>• <b>Geral › Nunca atacar com Estrelas da Morte</b><br>• <b>Expedições</b>: só L + Enter no ecrã, completar com cargueiros pequenos, passar ao planeta seguinte<br>• <b>⚠ Partilha com a aliança</b> (a laranja, no topo): aceitar enviar os teus dados para a folha da aliança (opcional)', ok:!!this.st()?.settings, go:['Abrir as definições', () => { const v = this.st() || {}; v.settings = Date.now(); this.save(v); try { ogl.db.configState = Object.assign(ogl.db.configState || {}, { alliance:true, general:true, expeditions:true }); ogl._topbar.openSettings(); } catch(e) {} this.render(ogl); }] },
+            { t:'⚙ Escolher as tuas definições', d:'Abre as definições e escolhe como preferes jogar:<br>• <b>Geral › 🎯 Evoluir para</b>: o sentido escolhido no 1.º passo (muda quando quiseres)<br>• <b>Geral › Modo seguro</b>: deixa ligado<br>• <b>Geral › Nunca atacar com Estrelas da Morte</b><br>• <b>Expedições</b>: só L + Enter no ecrã, completar com cargueiros pequenos, passar ao planeta seguinte<br>• <b>⚠ Partilha com a aliança</b> (a laranja, no topo): aceitar enviar os teus dados para a folha da aliança (opcional)', ok:!!this.st()?.settings, go:['Abrir as definições', () => { const v = this.st() || {}; v.settings = Date.now(); this.save(v); try { ogl.db.configState = Object.assign(ogl.db.configState || {}, { alliance:true, general:true, expeditions:true }); ogl._topbar.openSettings(); } catch(e) {} this.render(ogl); }] },
         ];
     },
     show(ogl, force)
@@ -28788,7 +28922,7 @@ const CmdOnboard =
         bg.style.cssText = 'position:fixed;inset:0;z-index:2147483001;background:rgba(3,6,12,.72);display:flex;align-items:center;justify-content:center;padding:12px';
         bg.innerHTML = `<div style="width:min(560px,100%);background:linear-gradient(170deg,#0f172a,#0b1220);border:1px solid rgba(253,186,116,.35);border-radius:16px;padding:18px;color:#ffedd5;font:13px/1.55 system-ui,sans-serif;box-shadow:0 20px 60px rgba(0,0,0,.6)">
             <b style="font-size:19px;color:#fff">👋 Bem-vindo ao 404 COMMAND</b>
-            <p style="margin:8px 0 12px;color:#ffedd5">Antes de começar, o script precisa de conhecer a tua conta. O tutorial leva-te por <b>5 passos</b> (uns 10 minutos) e só avança quando cada passo estiver mesmo feito. Fica num cartão no canto do ecrã e podes continuar a jogar.</p>
+            <p style="margin:8px 0 12px;color:#ffedd5">Antes de começar, o script precisa de conhecer a tua conta. O tutorial leva-te por <b>6 passos</b> (uns 10 minutos) e só avança quando cada passo estiver mesmo feito. Fica num cartão no canto do ecrã e podes continuar a jogar.</p>
             <div style="display:flex;gap:8px;flex-wrap:wrap">
                 <span class="dk_onbGo" style="cursor:pointer;padding:10px 16px;border-radius:10px;background:#ea580c;color:#fff;font-weight:800">▶ Começar o tutorial</span>
                 <span class="dk_onbOk" style="cursor:pointer;padding:10px 16px;border-radius:10px;background:rgba(255,255,255,.08);color:#ffedd5;font-weight:700">Agora não</span>
@@ -28829,6 +28963,7 @@ const CmdOnboard =
             <div style="padding:8px 10px;border-radius:10px;background:rgba(255,255,255,.06);margin-bottom:9px">${x.d}</div>
             <span class="dk_tutGo" style="cursor:pointer;display:inline-block;padding:8px 12px;border-radius:9px;background:#ea580c;color:#fff;font-weight:800">${x.go[0]}</span>`;
         box.querySelector('.dk_tutGo').onclick = () => { try { x.go[1](); } catch(e) {} };
+        box.querySelectorAll('[data-goal]').forEach(el => el.onclick = () => { const nm = CmdGoal.mask(ogl) ^ (parseInt(el.dataset.goal) || 0); if(nm) { ogl.db.options.evoGoal = nm; try { ogl._account.upgradeCache = null; } catch(e) {} } this.render(ogl); }); // 2.0.33
         box.querySelector('.dk_tutSkip').onclick = () => { if(confirm('Saltar o tutorial? Podes voltar a abri-lo na Central › 🎓 Tutorial.')) { this.save({ active:false, skipped:Date.now() }); box.remove(); } };
         if(!this.timer) this.timer = setInterval(() => { try { if(document.hidden) return; if(this.st()?.active) this.render(unsafeWindow.ogl || ogl); else { clearInterval(this.timer); this.timer = null; } } catch(e) {} }, 2000);
     },
@@ -29383,7 +29518,8 @@ const CmdProd =
         const n = this.now(ogl);
         if(!n) return null;
         const h = this.hist();
-        h[this.day()] = { m:Math.round(n.metal), c:Math.round(n.crystal), d:Math.round(n.deut), msu:Math.round(n.msu), t:Date.now() };
+        let g = 0; try { g = CmdGoal.mask(this.live(ogl)); } catch(e) {}
+        h[this.day()] = { m:Math.round(n.metal), c:Math.round(n.crystal), d:Math.round(n.deut), msu:Math.round(n.msu), g, t:Date.now() }; // 2.0.33: g = objetivo da evolução nesse dia (o 404 COMPASS usa para o antes e depois)
         const keys = Object.keys(h).sort();
         while(keys.length > 90) delete h[keys.shift()];
         try { localStorage.setItem(this.k(), JSON.stringify(h)); } catch(e) {}
@@ -29602,7 +29738,7 @@ const CmdNotes =
         const now = Date.now(), lfRace = parseInt(ogl.db.options?.lfBuildRace) || 0;
         const nm = id => document.querySelector(`#planet-${id} .planet-name`)?.textContent.trim() || '';
         const list = (ogl._account.getUpgradeOptions() || []).filter(o => isFinite(o.days) && o.gainMSUPerDay > 0 && !o.awaiting && !(o.busyUntil > now) && !(o.centreBlockedUntil > now) && o.days < 60) // 1.0.68: centro LF bloqueado fora das sugestões
-            .filter(o => !(o.isLf && !o.isLfResearch && lfRace && parseInt(ogl.db.myPlanets?.[o.planetID]?.lifeform) != lfRace))
+            .filter(o => CmdGoal.ok(ogl, o)) // 2.0.33: objetivo da evolução
             .sort((a, b) => a.days - b.days || b.gainMSUPerDay - a.gainMSUPerDay || a.costMSU - b.costMSU).slice(0, 6) // 1.0.24: mesmo desempate byPayback
             .map(o => ({ txt:`${String(o.name).replace(/\s*\(.*$/, '')} nv ${parseInt(o.level) || o.level}${o.techID > 100 && o.techID < 200 ? '' : ` · ${nm(o.planetID) || o.coords}`}`, days:o.days, payDays:(o.payDays ?? o.days), buildDays:(o.buildDays ?? 0), at:now,
                 href:`https://${location.host}/game/index.php?page=ingame&component=${(o.techID > 100 && o.techID < 200) ? 'research' : o.isLfResearch ? 'lfresearch' : o.isLf ? 'lfbuildings' : 'supplies'}&cp=${o.planetID}` }));
@@ -32267,7 +32403,7 @@ const CmdBest =
         const seen = new Set();
         const best = opts.filter(o => (comp == 'research' || String(o.planetID) == pid) && isFinite(o.days) && onPage.has(+o.techID))
             .sort((a, b) => a.days - b.days).filter(o => { if(seen.has(+o.techID)) return false; seen.add(+o.techID); return true; })
-            .filter(o => !(o.isLf && !o.isLfResearch && !mecha)) // opção: edifícios de forma de vida só numa raça
+            .filter(o => CmdGoal.ok(ogl, o)) // 2.0.33: objetivo da evolução
             .sort((a, b) => a.days - b.days);
         const all = best.slice(); best.splice(3);
         const sig = comp + pid + all.map(o => o.techID + ':' + o.level).join(',');
