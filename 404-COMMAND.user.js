@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.34
+// @version         2.0.35
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND (aliança 404 · Fleet Not Found, baseado no OGLight 5.4.3, MIT): expedições, amortização em MSU, alvos e espionagem, simulador, comparador da aliança e partilha diária com a folha da aliança
@@ -19202,6 +19202,14 @@ class ShortcutManager extends Manager
     add(id, callback, type, color)
     {
         let key = this.ogl.db.options.keyboardActions[id];
+        // 2.0.35: tecla nova sem valor guardado (ex.: galaxyDiscovery numa base de dados antiga ou sincronizada de outro separador)
+        // fazia rebentar o painel da direita (key.replace de undefined) — usa a tecla por defeito, ou não mostra o atalho.
+        if(key === undefined && id != 'enter')
+        {
+            const def = { galaxyDiscovery:'u' }[id];
+            if(!def) return;
+            key = this.ogl.db.options.keyboardActions[id] = def;
+        }
 
         if(id == 'enter')
         {
