@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.35
+// @version         2.0.37
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND (aliança 404 · Fleet Not Found, baseado no OGLight 5.4.3, MIT): expedições, amortização em MSU, alvos e espionagem, simulador, comparador da aliança e partilha diária com a folha da aliança
@@ -37,6 +37,7 @@
 // MÓDULOS 404
 //   CmdEvolution ....... evolução da conta (instantâneos diários)
 //   CmdSim ............. simulador de combate 404 e cálculo de raids
+//   CmdSimBg ........... simulações em segundo plano (worker + barra no canto)
 //   CmdLF / CmdLFView .. otimizador de forma de vida · 📋 Conta por planeta
 //   CmdDM .............. Matéria Negra, oficiais e alerta de expedições paradas
 //   CmdMsgUI ........... mensagens organizadas por tipo
@@ -2826,6 +2827,7 @@ else
         try { setTimeout(() => CmdBackup.start(unsafeWindow.ogl), 5000); } catch(error) { console.warn('404 Backup', error); }
         try { setTimeout(() => CmdPNA.recover(unsafeWindow.ogl), 6500); } catch(error) { console.warn('404 PNA', error); }
         try { setTimeout(() => CmdSettingsSync.start(unsafeWindow.ogl), 2500); } catch(error) { console.warn('404 definições', error); }
+        try { setTimeout(() => CmdSimBg.resume(unsafeWindow.ogl), 300); } catch(error) { console.warn('404 Sim retomar', error); }
         try { setTimeout(() => CmdVersion.start(unsafeWindow.ogl), 1800); } catch(error) { console.warn('404 versão', error); }
         try { setTimeout(() => CmdOnboard.show(unsafeWindow.ogl), 2500); } catch(error) { console.warn('404 boas-vindas', error); }
         try { setTimeout(() => CmdShare.auto(unsafeWindow.ogl), 5000); } catch(error) { console.warn('404 partilha', error); }
@@ -5809,7 +5811,7 @@ class UIManager extends Manager
 
     addSpyIcons(params = {})
     {
-        const { parent, coords, uniqueType, displayActivity, playerID, planetID } = params;
+        const { parent, coords, uniqueType, displayActivity, playerID, planetID, viaGalaxy } = params;
         const [g, s, p] = Array.isArray(coords) ? coords : coords.split(':');
         const coordStr = `${g}:${s}:${p}`;
         const isSendShipsMode = playerID !== undefined;
@@ -5839,10 +5841,13 @@ class UIManager extends Manager
                 // 404 1.0.75: como o OGLight 5.5.0 tolerado — SÓ na Galáxia e com jogador conhecido, o clique chama o sendShips DO JOGO com o nº de sondas (1 clique do utilizador = 1 alvo); em qualquer outra página (Mensagens incluídas), ou sem jogador, abre o Envio de Frota apontado ao alvo (sem cp, sem missão — a URL do OGLight). Sem fila, sem lote, sem envios em fundo: a fila de espionagem removida na 1.0.66 NÃO volta. (Na 1.0.74 o clique chamava o sendShips SEM contagem de sondas — o pedido saía com 0 naves: «Não escolheste quaisquer naves!» — porque a peça que injectava a contagem no pedido miniFleet tinha saído na 1.0.66.)
                 onclick: directSpy
                     ? () => { if(typeof unsafeWindow.sendShips === 'function') unsafeWindow.sendShips(6, g, s, p, typeNum, probeCount); else window.location.href = `https://${window.location.host}/game/index.php?page=ingame&component=fleetdispatch&galaxy=${g}&system=${s}&position=${p}&type=${typeNum}`; }
+                    : viaGalaxy
+                    ? () => viaGalaxy(coordStr, typeNum) // 404 2.0.37: painel de Alvos fora da Galáxia — abre a Galáxia com o alvo marcado; não envia nada
                     : () => window.location.href = `https://${window.location.host}/game/index.php?page=ingame&component=fleetdispatch&galaxy=${g}&system=${s}&position=${p}&type=${typeNum}`
             }
 
             if(isSendShipsMode) iconProps.title = this.loca(titleKey);
+            else if(viaGalaxy) { iconProps.class += ' tooltip'; iconProps.title = `${typeNum == 3 ? 'Espiar a lua' : 'Espiar o planeta'}: abre a Galáxia com este painel e o alvo marcado; lá, 1 toque no ícone envia as sondas`; }
 
             const icon = Util.addDom('div', iconProps);
 
@@ -7335,6 +7340,27 @@ class TopbarManager extends Manager
         return best;
     }
 
+    // 404 2.0.37 · saltar para a Galáxia com um alvo marcado (ver renderInactiveFloat).
+    // Guarda só a marca (5 min, neste separador); não faz pedidos nem envia nada.
+    spyJumpTo(coords, type)
+    {
+        const [g, s] = String(coords).split(':');
+        try { sessionStorage.setItem('cmd404_spyJump', JSON.stringify({ coords:String(coords), type:type == 3 ? 3 : 1, at:Date.now() })); } catch(e) {}
+        window.location.href = `https://${window.location.host}/game/index.php?page=ingame&component=galaxy&galaxy=${parseInt(g)}&system=${parseInt(s)}`;
+    }
+
+    spyJumpRead()
+    {
+        try
+        {
+            const j = JSON.parse(sessionStorage.getItem('cmd404_spyJump') || 'null');
+            return j && j.coords && Date.now() - j.at < 5 * 60000 ? j : null;
+        }
+        catch(e) { return null; }
+    }
+
+    spyJumpClear() { try { sessionStorage.removeItem('cmd404_spyJump'); } catch(e) {} }
+
     // 404 1.0.79 · registo do pendente NO MOMENTO DO CLIQUE num ícone de
     // espionagem do painel (o gancho está no fim de cada linha de
     // renderInactiveFloat e só ACRESCENTA um ouvinte — o que o clique envia
@@ -7430,6 +7456,9 @@ class TopbarManager extends Manager
                 .ogl_inactiveFloat .dk_pill:hover{color:#e2e8f0;border-color:rgba(251,146,60,.45)}
                 .ogl_inactiveFloat .dk_pill.dk_on{background:rgba(251,146,60,.18);border-color:rgba(251,146,60,.6);color:#bae6fd}
                 .ogl_inactiveFloat .dk_pill input{display:none!important}
+                .ogl_inactiveFloat .dk_spyJump{outline:2px solid #22d3ee;outline-offset:-2px}
+                .ogl_inactiveFloat .dk_spyJumpIcon{color:#22d3ee!important;transform:scale(1.35)}
+                .ogl_inactiveFloat .dk_pill.dk_spyGo{border-color:#22d3ee!important;color:#cffafe!important}
                 .ogl_inactiveFloat .ogl_ifFilters .ogl_inactiveDelete{margin-left:auto}
 
                 .ogl_inactiveFloat .ogl_ifCount{color:#7e8dab;margin:0 2px 6px;line-height:1.4}
@@ -7780,6 +7809,14 @@ class TopbarManager extends Manager
         addRange('fleet', 'Frota');
 
         // 404 1.0.74: «⚔ tirar atacados» como interruptor de filtro, igual às outras pílulas — a contagem (N) é o hitCount medido sobre esta mesma lista (entriesPre); ligar esconde esses alvos, desligar traz-os de volta. Sem confirm(), sem mapa de escondidos.
+        // 404 2.0.37 · modo espiar: fora da Galáxia leva lá (painel aberto, 1.º alvo por espiar marcado); na Galáxia só informa
+        if(this.ogl.page != 'galaxy') Util.addDom('span', { class:'dk_pill dk_spyGo tooltip', parent:filters, child:'👁 espiar daqui', title:'Abre a Galáxia com este painel aberto e o primeiro alvo da lista ainda por espiar já marcado. Lá, cada toque no globo (planeta) ou na lua envia as sondas sem sair da página: 1 toque = 1 alvo.', onclick:() =>
+        {
+            const first = entries.find(e => !pnaOf(e) && !e.intel && !e.pending) || entries.find(e => !pnaOf(e));
+            if(first) this.spyJumpTo(first.coords, 1);
+            else window.location.href = `https://${window.location.host}/game/index.php?page=ingame&component=galaxy`;
+        } });
+
         addCheck('hideHit', `⚔ tirar atacados${hitCount ? ` (${hitCount})` : ''}`, 'Esconder os alvos com ataque teu a caminho ou que atacaste na última hora. Desliga o interruptor para voltarem a aparecer.');
 
         // 404 5.4.3.167: ⭐ melhor alvo (sem frota, pouca defesa, relatório recente, sem ataque a caminho) e 👁 re-espiar os 10 maiores
@@ -7878,7 +7915,8 @@ class TopbarManager extends Manager
         // linha de estado: a idade da API aparece aqui uma vez, em vez de em todas as linhas
         const maxRows = 150;
         // 404 2.0.22 · espiados nas últimas 6 h (ou pendentes) aparecem SEMPRE, mesmo fora das 150 linhas mais próximas (antes os últimos espiados longe da origem não apareciam)
-        const recentRows = entries.length > maxRows ? entries.slice(maxRows).filter(e => (e.intel && (e.intel.ageHours ?? 99) < 6) || e.pending) : [];
+        const jumpCoords = this.spyJumpRead()?.coords; // 2.0.37: o alvo marcado aparece sempre, mesmo fora das 150 linhas
+        const recentRows = entries.length > maxRows ? entries.slice(maxRows).filter(e => (e.intel && (e.intel.ageHours ?? 99) < 6) || e.pending || e.coords == jumpCoords) : [];
         const shownRows = entries.slice(0, maxRows).concat(recentRows);
         const apiHours = this.ogl.db.inactivesApiImport ? Math.floor((Date.now() - this.ogl.db.inactivesApiImport) / 3600000) : null;
         const apiText = this.inactiveImportRunning ? 'API: a importar…' : /erro/.test(this.inactiveImportStatus || '') ? this.inactiveImportStatus : apiHours === null ? 'API ainda não importada' : `API há <b>${apiHours < 1 ? '<1' : apiHours} h</b>`;
@@ -7940,6 +7978,9 @@ class TopbarManager extends Manager
 
         // 404 1.0.75: espiar directo só a partir da Galáxia — o sendShips existe também nas outras páginas (é global), mas lá não envia; fora da Galáxia os ícones navegam para o Envio de Frota (o addSpyIcons decide o mesmo pela página, esta é a primeira de duas trancas iguais).
         const canSpy = this.ogl.page == 'galaxy' && typeof unsafeWindow.sendShips === 'function';
+        // 404 2.0.37 · espiar a partir do painel em qualquer página: o jogo só aceita sondas directas na Galáxia, por isso fora dela o ícone abre a Galáxia no sistema do alvo, com o painel aberto e a linha marcada. O envio continua a ser 1 toque do utilizador = 1 alvo; ao chegar à Galáxia nada é enviado sozinho.
+        const viaGalaxy = this.ogl.page == 'galaxy' ? null : (coords, type) => this.spyJumpTo(coords, type);
+        const jump = this.spyJumpRead();
         const isCurrentSystem = coords => { const c = toObj(coords); return this.ogl.page == 'galaxy' && c.galaxy == this.ogl._galaxy?.galaxy && c.system == this.ogl._galaxy?.system; };
         const shortValue = n => { const v = Math.abs(n); const t = v >= 1e6 ? (v / 1e6).toFixed(v >= 1e7 ? 0 : 1) + 'M' : v >= 1e3 ? (v / 1e3).toFixed(v >= 1e4 ? 0 : 1) + 'k' : String(Math.round(v)); return (n < 0 ? '-' : '') + t; };
         const shortAge = h => h < 1 ? `${Math.max(1, Math.round(h * 60))}m` : h < 24 ? `${Math.floor(h)}h` : `${Math.floor(h / 24)}d`;
@@ -8030,19 +8071,29 @@ class TopbarManager extends Manager
             // 404 1.0.79: o ramo directo exige jogador conhecido — as linhas órfãs da vista de espiados (só relatório) não têm uid/pid e usam o ramo de navegação, como qualquer linha sem jogador
             const canSpyRow = canSpy && entry.uid !== undefined;
             if(canSpyRow) this.ogl._ui.addSpyIcons({ parent:line, coords:entry.coords, uniqueType:'planet', playerID:entry.uid, planetID:entry.pid });
-            else this.ogl._ui.addSpyIcons({ parent:line, coords:entry.coords, uniqueType:'planet' });
+            else this.ogl._ui.addSpyIcons({ parent:line, coords:entry.coords, uniqueType:'planet', viaGalaxy });
 
             if(entry.mid > -1 && canSpyRow) this.ogl._ui.addSpyIcons({ parent:line, coords:entry.coords, uniqueType:'moon', playerID:entry.uid, planetID:entry.mid });
-            else if(entry.mid > -1) this.ogl._ui.addSpyIcons({ parent:line, coords:entry.coords, uniqueType:'moon' });
+            else if(entry.mid > -1) this.ogl._ui.addSpyIcons({ parent:line, coords:entry.coords, uniqueType:'moon', viaGalaxy });
             else Util.addDom('div', { parent:line });
 
             // 404 1.0.48 · PNA: ícones de espionagem desta linha desativados
             if(pna) line.querySelectorAll('.ogl_spyIcon').forEach(ic => CmdPNA.blockEl(ic));
 
+            // 404 2.0.37 · alvo que trouxe o utilizador da outra página: linha e ícone marcados, à espera do toque
+            if(jump && canSpy && jump.coords == entry.coords && !pna)
+            {
+                line.classList.add('dk_spyJump');
+                line.querySelector(`.ogl_spyIcon[data-spy-coords="${entry.coords}:${jump.type}"]`)?.classList.add('dk_spyJumpIcon');
+                if(!this._spyJumpShown) { this._spyJumpShown = true; setTimeout(() => { try { document.querySelector('.ogl_inactiveFloat .dk_spyJump')?.scrollIntoView({ block:'center' }); } catch(e) {} }, 60); }
+            }
+
             // 404 1.0.79 · o clique num ícone DESTA linha regista já o pendente (spyPendingClick): envio directo → pendente real; navegação → intenção. É um ouvinte ACRESCENTADO — o que o clique do ícone envia ou para onde navega fica exactamente igual — e em PNA nem o registo há (a espionagem está bloqueada).
             if(!pna) line.querySelectorAll('.ogl_spyIcon').forEach(ic => ic.addEventListener('click', () =>
             {
                 const tc = parseInt((ic.getAttribute('data-spy-coords') || '').split(':')[3]) || 1;
+                if(viaGalaxy) return; // 2.0.37: só abriu a Galáxia — nada foi enviado, nada fica pendente
+                if(jump && jump.coords == entry.coords) this.spyJumpClear();
                 try { this.spyPendingClick(entry.coords, tc, canSpyRow && typeof unsafeWindow.sendShips === 'function', now); } catch(e) {}
                 setTimeout(() => { if(document.querySelector('.ogl_inactiveFloat')) { try { this.renderInactiveFloat(); } catch(e) {} } }, 350);
             }));
@@ -14816,12 +14867,14 @@ class PopupManager extends Manager
         dom.classList.add('ogl_popupContent');
         this.popup.appendChild(dom);
         this.popup.classList.add('ogl_active');
+        try { CmdSimBg.paint(); } catch(e) {} // 1.0.80
         initTooltips();
     }
 
     close()
     {
         this.popup.classList.remove('ogl_active');
+        try { CmdSimBg.paint(); } catch(e) {} // 1.0.80: mostra a barra das simulações em curso
     }
 
     updatePosition()
@@ -19162,7 +19215,7 @@ class ShortcutManager extends Manager
             // (sendSystemDiscoveryMission por API, retirado na 1.0.66): não envia nada sozinho nem passa de sistema.
             this.add('galaxyDiscovery', () =>
             {
-                const btn = document.querySelector('.systemDiscoveryLink, a[onclick*="ystemDiscovery"], button[onclick*="ystemDiscovery"], [data-action*="ystemDiscovery"]')
+                const btn = document.querySelector('#discoverSystemBtn, .discoverSystemLink, .systemDiscoveryLink, a[onclick*="ystemDiscovery"], button[onclick*="ystemDiscovery"], [data-action*="ystemDiscovery"]')
                     || [...document.querySelectorAll('#galaxyHeader a, #galaxyHeader button, .galaxyHeader a, .galaxyHeader button, #galaxycomponent a.btn_blue, #galaxycomponent button.btn_blue, a.btn_blue, button.btn_blue')]
                         .find(b => b.offsetParent && /descobert|discover|entdeck|découvert|ανακάλυψ/i.test(b.textContent || b.title || ''));
                 if(btn) btn.click();
@@ -23892,6 +23945,276 @@ const cmdTechIdByName = (ogl, name) =>
     return fixed[n] || -1;
 };
 
+// =====================================================================================
+// 404 COMMAND 1.0.80 (testes) · CmdSimBg — SIMULAÇÕES EM SEGUNDO PLANO
+// Pedido do utilizador (15.12.2026): a procura da frota tinha de ficar com a janela aberta e à vista.
+// As contas passam para um Web Worker (outro processador do PC): a página não prende e o browser não
+// as trava quando o separador está escondido. O motor é o MESMO: o worker recebe o texto das funções
+// do CmdSim, não há segunda cópia das fórmulas. Se o browser não deixar criar o worker, faz as contas
+// na página, como antes. Fechar a janela do simulador não pára nada: fica uma barra no canto, que
+// volta a abrir a janela. 1.0.81: ao mudar de página (ou recarregar) o trabalho fica guardado no
+// sessionStorage deste separador — o pedido, o que já foi calculado e o ponto onde ia — e a página
+// seguinte retoma-o daí. Fechar o separador ou o browser perde-o.
+// SÓ CONTAS: não faz pedidos ao jogo, não clica, não envia.
+// =====================================================================================
+const CmdSimBg =
+{
+    METHODS:['battle', 'wilson', 'evaluate', 'recPlan', 'fuel', 'flightTime', 'optimizeCore', 'fleetKey', 'rankKey', 'rank'],
+    jobs:[], idle:[], wait:[], count:0, seq:0, broken:false,
+
+    // deixa a página respirar; com o separador escondido o setTimeout é travado pelo browser, o MessageChannel não
+    tick()
+    {
+        if(!document.hidden) return new Promise(r => setTimeout(r, 0));
+        return new Promise(r => { const c = new MessageChannel(); c.port1.onmessage = () => { c.port1.close(); r(); }; c.port2.postMessage(0); });
+    },
+    stopError() { const e = new Error('parado'); e.simStop = true; return e; },
+
+    source()
+    {
+        const data = ['U', 'RF', 'combatShips', 'cargoShips'].map(k => `${k}:${JSON.stringify(CmdSim[k])}`);
+        const code = this.METHODS.map(k => CmdSim[k].toString());
+        return `(() => { 'use strict';
+            const Util = { ${Util.getMSU.toString().replace(/^static\s+/, '')} };
+            const CmdSimBg = { tick:async () => {} };
+            const S = { ${[...data, ...code].join(',\n')} };
+            self.onmessage = async ev =>
+            {
+                const { id, method, args, progress, resume } = ev.data;
+                try { const r = await S[method](...args, ...(progress ? [(p, t, c) => self.postMessage({ id, p, t, c })] : []), ...(resume ? [resume] : [])); self.postMessage({ id, ok:1, r }); }
+                catch(e) { self.postMessage({ id, err:String(e && e.message || e) }); }
+            };
+            self.postMessage({ ready:1 });
+        })();`;
+    },
+    // cria um worker e espera que ele responda (se a página o proibir, devolve null)
+    create()
+    {
+        return new Promise(resolve =>
+        {
+            let w, url;
+            const end = ok => { clearTimeout(t); try { URL.revokeObjectURL(url); } catch(e) {} if(!ok) { try { w?.terminate(); } catch(e) {} } resolve(ok ? w : null); };
+            const t = setTimeout(() => end(false), 5000);
+            try
+            {
+                url = URL.createObjectURL(new Blob([this.source()], { type:'text/javascript' }));
+                w = new Worker(url);
+                w.onerror = () => end(false);
+                w.onmessage = ev => { if(ev.data?.ready) end(true); };
+            }
+            catch(e) { end(false); }
+        });
+    },
+    max() { return Math.max(1, Math.min(3, (navigator.hardwareConcurrency || 2) - 1)); },
+    async acquire()
+    {
+        while(true)
+        {
+            if(this.broken) return null;
+            const w = this.idle.pop();
+            if(w) { clearTimeout(w.cmdIdle); return w; }
+            if(this.count < this.max())
+            {
+                this.count++;
+                const n = await this.create();
+                if(n) return n;
+                this.count--;
+                this.broken = true;
+                console.info('404 Sim: o browser não deixou calcular em segundo plano; as contas fazem-se na página.');
+                this.wake(true);
+                return null;
+            }
+            await new Promise(r => this.wait.push(r));
+        }
+    },
+    wake(all) { if(all) this.wait.splice(0).forEach(r => r()); else this.wait.shift()?.(); },
+    release(w, dead)
+    {
+        if(dead) { try { w.terminate(); } catch(e) {} this.count--; }
+        else
+        {
+            w.onmessage = w.onerror = null;
+            this.idle.push(w);
+            w.cmdIdle = setTimeout(() => { const i = this.idle.indexOf(w); if(i > -1) { this.idle.splice(i, 1); this.release(w, true); } }, 60000);
+        }
+        this.wake();
+    },
+    // corre uma função do motor no worker; sem worker, corre-a na página
+    async call(method, args, onProgress, job)
+    {
+        if(job?.stopped) throw this.stopError();
+        if(!job) return this.exec(method, args, onProgress, null, null);
+        const key = this.memoKey(method, args);
+        if(key in job.memo) return job.memo[key];
+        const resume = job.part?.key === key ? job.part.c : null;
+        const prog = method === 'optimizeCore' ? (p, t, c) => { if(c) job.part = { key, c }; onProgress?.(p, t); } : onProgress;
+        const res = await this.exec(method, args, prog, job, resume);
+        job.memo[key] = res;
+        job.part = null;
+        return res;
+    },
+    // o que identifica um cálculo dentro de um trabalho (as opções são fixas em cada trabalho)
+    memoKey(method, args) { const c = args[0]; return [method, c.originID, c.target, c.reportTime, JSON.stringify(args.slice(1))].join('|'); },
+    async exec(method, args, onProgress, job, resume)
+    {
+        const w = await this.acquire();
+        if(job?.stopped) { if(w) this.release(w); throw this.stopError(); }
+        if(w)
+        {
+            const res = await new Promise(resolve =>
+            {
+                const id = ++this.seq;
+                const done = (o, dead) => { if(job) job.kill = null; this.release(w, dead); resolve(o); };
+                w.onerror = () => done({ local:true }, true);
+                w.onmessage = ev =>
+                {
+                    const d = ev.data || {};
+                    if(d.id !== id) return;
+                    if(d.ok) done({ r:d.r });
+                    else if(d.err !== undefined) done({ err:d.err });
+                    else if(onProgress) onProgress(d.p, d.t, d.c);
+                };
+                if(job) job.kill = () => done({ stop:true }, true);
+                try { w.postMessage({ id, method, args, progress:!!onProgress, resume }); }
+                catch(e) { done({ local:true }); } // dados que não se copiam: faz na página
+            });
+            if(res.stop) throw this.stopError();
+            if(res.err !== undefined) throw new Error(res.err);
+            if(!res.local) return res.r;
+        }
+        await this.tick();
+        if(job?.stopped) throw this.stopError();
+        const prog = onProgress || job ? (p, t, c) => { if(job?.stopped) throw this.stopError(); onProgress?.(p, t, c); } : undefined;
+        return CmdSim[method](...args, ...(prog ? [prog] : []), ...(resume ? [resume] : []));
+    },
+
+    // ---------------------------------------------------------------- trabalhos e barra no canto
+    visible(job) { return job.box.isConnected && !!job.ogl._popup?.isActive(); },
+    find(key) { return this.jobs.find(j => j.key === key); },
+    start(ogl, key, label, box, spec, saved)
+    {
+        const old = this.find(key);
+        if(old) this.remove(old);
+        const job = { ogl, key, label, box, state:'run', pct:saved?.pct || 0, txt:saved ? 'a retomar…' : 'a preparar…', stopped:false, kill:null,
+            spec, memo:saved?.memo || {}, part:saved?.part || null, at:saved?.at || Date.now(), doneAt:saved?.doneAt || 0 };
+        this.jobs.push(job);
+        if(!this.hooked) { this.hooked = true; window.addEventListener('pagehide', () => this.store()); }
+        if(!this.timer) this.timer = setInterval(() => { this.paint(); if(Date.now() - (this.stored || 0) > 2500) this.store(); }, 700);
+        return job;
+    },
+    progress(job, p, txt) { job.pct = Math.max(0, Math.min(1, p || 0)); job.txt = txt || ''; if(Date.now() - (this.last || 0) > 250) this.paint(); },
+    stop(job) { if(job.state !== 'run') return; job.stopped = true; const k = job.kill; job.kill = null; k?.(); },
+    remove(job)
+    {
+        this.stop(job);
+        this.jobs = this.jobs.filter(j => j !== job);
+        job.el?.remove();
+        job.el = null;
+        if(!this.jobs.length) { clearInterval(this.timer); this.timer = null; }
+        this.store();
+    },
+
+    // ---------------------------------------------------------------- 1.0.81: sobreviver à mudança de página
+    storeKey(ogl) { return `cmd_sim_jobs_${ogl.DBName}`; },
+    store()
+    {
+        this.stored = Date.now();
+        const ogl = this.jobs[0]?.ogl || this.lastOgl;
+        if(!ogl) return;
+        this.lastOgl = ogl;
+        const k = this.storeKey(ogl);
+        const list = this.jobs.filter(j => j.spec && j.state !== 'err' && !j.stopped)
+            .map(j => ({ key:j.key, label:j.label, state:j.state, pct:j.pct, at:j.at, doneAt:j.doneAt, spec:j.spec, memo:j.memo, part:j.part }));
+        try { if(list.length) sessionStorage.setItem(k, JSON.stringify(list)); else sessionStorage.removeItem(k); }
+        catch(e)
+        {
+            // sem espaço: guarda só os pedidos (recomeçam do princípio)
+            try { sessionStorage.setItem(k, JSON.stringify(list.map(j => ({ ...j, state:'run', pct:0, memo:{}, part:null })))); } catch(e2) {}
+        }
+    },
+    // na página nova: refaz as janelas (sem as abrir) e continua; o que já estava calculado não se repete
+    resume(ogl, tries = 0)
+    {
+        if(!ogl?._popup || !(ogl.account?.planets || []).length || !ogl.db?.myPlanets) { if(tries < 60) setTimeout(() => this.resume(ogl, tries + 1), 250); return; }
+        let list = [];
+        try { list = JSON.parse(sessionStorage.getItem(this.storeKey(ogl)) || '[]'); } catch(e) {}
+        list.filter(j => j?.spec && Date.now() - j.at < 2 * 3600000 && !this.find(j.key)).forEach(j =>
+        {
+            try { if(j.spec.kind === 'raidq') CmdSim.raidQueue(ogl, j); else CmdSim.open(ogl, j.spec.coords, j.spec.type, j); }
+            catch(e) { console.warn('404 Sim retomar', e); }
+        });
+        this.paint();
+    },
+    finish(job, state)
+    {
+        job.state = state;
+        job.part = null;
+        job.doneAt = job.doneAt || Date.now();
+        if(!this.jobs.includes(job)) return;
+        if(state === 'stop') { this.remove(job); return; }
+        job.pct = 1;
+        job.txt = state === 'done' ? 'pronto · toca para ver' : 'deu erro · toca para ver';
+        if(document.hidden && !job.quiet)
+        {
+            try { GM_notification({ title:'404 COMMAND · simulador', text:`${job.label}: ${state === 'done' ? 'simulação pronta' : 'a simulação deu erro'}`, timeout:15000, onclick:() => { try { window.focus(); } catch(e) {} this.show(job); } }); } catch(e) {}
+        }
+        this.paint();
+        this.store();
+    },
+    show(job)
+    {
+        job.box.querySelectorAll(':scope > .ogl_close').forEach(x => x.remove()); // o popup volta a pôr o seu ✕
+        job.ogl._popup.open(job.box);
+        this.paint();
+    },
+    style()
+    {
+        if(this.styled) return;
+        this.styled = true;
+        GM_addStyle(`#dk_simPills{position:fixed;left:12px;bottom:48px;z-index:100000;display:flex;flex-direction:column;gap:8px;width:min(290px,calc(100vw - 24px))}
+            .dk_simPill{display:flex;align-items:stretch;background:#0f172a;border:1px solid #fb923c;border-radius:10px;overflow:hidden;box-shadow:0 8px 24px rgba(0,0,0,.6);color:#e2e8f0;font:13px/1.35 Verdana,Arial,sans-serif}
+            .dk_simPill.dk_ok{border-color:#4ade80}.dk_simPill.dk_err{border-color:#f87171}
+            .dk_simPillGo{flex:1;min-width:0;padding:9px 12px;cursor:pointer;text-align:left}.dk_simPillGo b{display:block;color:#f8fafc;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+            .dk_simPillGo small{display:block;font-size:12px;color:#cbd5e1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+            .dk_simPill.dk_ok small{color:#4ade80;font-weight:700}.dk_simPill.dk_err small{color:#f87171;font-weight:700}
+            .dk_simPillX{display:flex;align-items:center;justify-content:center;width:42px;cursor:pointer;color:#cbd5e1;font-size:16px;border-left:1px solid #334155}.dk_simPillX:hover,.dk_simPillGo:hover{background:#1e293b}
+            .dk_simPill .dk_simBar{margin-top:6px;height:6px}.dk_simPill.dk_ok .dk_simBar,.dk_simPill.dk_err .dk_simBar{display:none}`);
+    },
+    paint()
+    {
+        this.last = Date.now();
+        this.jobs.slice().forEach(job =>
+        {
+            if(this.visible(job))
+            {
+                job.el?.remove();
+                job.el = null;
+                if(job.state !== 'run') job.seen = true; // já está à vista; se mudares de página com ela aberta, a barra aparece na página nova
+                return;
+            }
+            if(job.seen) { this.remove(job); return; } // viste o resultado e fechaste a janela
+            if(!job.el)
+            {
+                this.style();
+                CmdSim.style();
+                if(!this.root?.isConnected) { this.root = document.createElement('div'); this.root.id = 'dk_simPills'; document.body.appendChild(this.root); }
+                const el = job.el = document.createElement('div');
+                el.className = 'dk_simPill';
+                el.innerHTML = '<div class="dk_simPillGo" role="button" title="Abrir a janela do simulador"><b></b><small></small><div class="dk_simBar"><i></i></div></div><div class="dk_simPillX" role="button">✕</div>';
+                el.querySelector('b').textContent = `⚔ ${job.label}`;
+                el.querySelector('.dk_simPillGo').onclick = () => this.show(job);
+                el.querySelector('.dk_simPillX').onclick = () => this.remove(job);
+                this.root.appendChild(el);
+            }
+            job.el.classList.toggle('dk_ok', job.state === 'done');
+            job.el.classList.toggle('dk_err', job.state === 'err');
+            job.el.querySelector('.dk_simPillX').title = job.state === 'run' ? 'Parar este cálculo' : 'Fechar o aviso';
+            job.el.querySelector('small').textContent = job.state === 'run' ? `${Math.round(job.pct * 100)}% · ${job.txt}` : job.txt;
+            job.el.querySelector('.dk_simBar i').style.width = `${Math.round(job.pct * 100)}%`;
+        });
+    },
+};
+
 const CmdSim =
 {
     // [metal, cristal, deutério, escudo, ataque, carga base, velocidade base, combustível base]
@@ -24289,12 +24612,23 @@ const CmdSim =
     },
 
     // ---------------------------------------------------------------- frota ótima
-    async optimize(ctx, avail, onProgress)
+    // 1.0.80: a procura corre em segundo plano (CmdSimBg); optimizeCore é o motor de sempre
+    optimize(ctx, avail, onProgress) { return CmdSimBg.call('optimizeCore', [ctx, avail], onProgress, onProgress?.job); },
+    evaluateBg(ctx, fleet, runs, cap, job) { return CmdSimBg.call('evaluate', [ctx, fleet, runs, cap, false], null, job); },
+    async optimizeCore(ctx, avail, onProgress, resume)
     {
-        const tick = () => new Promise(r => setTimeout(r, 0));
+        const tick = () => CmdSimBg.tick();
         const combat = this.combatShips.filter(id => (avail[id] || 0) > 0);
         const fleetMSU = f => Object.entries(f).reduce((t, [id, n]) => t + Util.getMSU(this.U[id][0] * n, this.U[id][1] * n, this.U[id][2] * n, ctx.ratio), 0);
-        const results = [];
+        const results = resume?.results || [];
+        // 1.0.81 · ponto de retoma: só as frotas que ainda podem ser escolhidas no fim (as 5 primeiras da ordenação e as 8 mais rápidas)
+        const slim = () =>
+        {
+            const keep = new Set(this.rank(results).slice(0, 5)), seenK = new Set();
+            results.filter(e => e.winRate >= 0.95 && e.net > 0).sort((a, b) => this.flightTime(ctx, a.fleet) - this.flightTime(ctx, b.fleet) || b.net - a.net)
+                .forEach(e => { const k = this.fleetKey(e.fleet); if(seenK.size < 8 && !seenK.has(k)) { seenK.add(k); keep.add(e); } });
+            return results.filter(e => keep.has(e));
+        };
         const defEmpty = !Object.values(ctx.def).some(n => n > 0);
         const capOf = f => Object.entries(f).reduce((t, [id, n]) => t + n * (ctx.capacity[id] || 0), 0);
 
@@ -24356,7 +24690,8 @@ const CmdSim =
         for(const d of doctrines)
         {
             done++;
-            if(onProgress) onProgress(done / doctrines.length * 0.85, `a testar ${done}/${doctrines.length}`);
+            if(resume && done <= resume.i) continue;
+            if(onProgress) onProgress(done / doctrines.length * 0.85, `a testar ${done}/${doctrines.length}`, { i:done - 1, results:slim() });
             await tick();
             let hi = maxK(d);
             const full = this.evaluate(ctx, fleetAt(d, hi), SEARCH_RUNS, SEARCH_CAP);
@@ -24388,10 +24723,11 @@ const CmdSim =
         const seen = new Set(best.map(e => this.fleetKey(e.fleet)));
         results.filter(e => e.winRate >= 0.95 && e.net > 0).sort((a, b) => this.flightTime(ctx, a.fleet) - this.flightTime(ctx, b.fleet) || b.net - a.net)
             .forEach(e => { const k = this.fleetKey(e.fleet); if(best.length < 8 && !seen.has(k)) { seen.add(k); best.push(e); } });
-        const final = [];
-        for(let i = 0; i < best.length; i++)
+        const final = resume?.final || [];
+        const kept = slim();
+        for(let i = final.length; i < best.length; i++)
         {
-            if(onProgress) onProgress(0.85 + 0.15 * (i + 1) / best.length, 'a confirmar as melhores');
+            if(onProgress) onProgress(0.85 + 0.15 * (i + 1) / best.length, 'a confirmar as melhores', { i:doctrines.length, results:kept, final });
             await tick();
             const e = this.evaluate(ctx, best[i].fleet, 30, 20000, true); // 1.0.36: confirmação com 30 corridas (20 davam um intervalo de ±10% na taxa de vitórias); 1.0.62: recolhe os lucros por corrida (prudentNet)
             e.doctrine = best[i].doctrine;
@@ -24476,7 +24812,7 @@ const CmdSim =
         const def = { ...(sim.fleet || {}), ...(sim.def || {}) };
         Object.keys(def).forEach(k => { def[k] = parseInt(def[k]) || 0; if(!this.U[k] || def[k] <= 0) delete def[k]; });
         return {
-            def, ratio, lootRaw, lootMSU, ageH, originCoords, originID,
+            def, ratio, lootRaw, lootMSU, ageH, originCoords, originID, target:`${intel.coords}:${intel.type || 1}`, reportTime:intel.time,
             debris:(ogl.db.serverData?.debrisFactor || 30) / 100,
             countDebris:opts.countDebris !== false,
             speedPct:opts.speedPct || 100,
@@ -24910,7 +25246,7 @@ const CmdSim =
         for(let ci = 0; ci < cands.length; ci++)
         {
             const c = cands[ci];
-            const test = async n => { await new Promise(r => setTimeout(r, 0)); return this.evaluate(ctx, { [c.id]:n }, 20, 3000).winRate; }; // 1.0.36: 20 corridas (4 não medem 95%)
+            const test = async n => (await this.evaluateBg(ctx, { [c.id]:n }, 20, 3000, onProgress?.job)).winRate; // 1.0.36: 20 corridas (4 não medem 95%)
             let lo = 0, hi = Math.max(1, Math.ceil((avail[c.id] || 1)));
             let ok = false;
             for(let k = 0; k < 22; k++)
@@ -24935,11 +25271,12 @@ const CmdSim =
     // corre a frota ótima a partir de cada planeta/lua com naves e ordena pelo lucro por hora de viagem
     async optimizeAll(ogl, intel, coords, st, planets, onProgress, maxOrigins)
     {
-        let origins = planets.filter(p => Object.keys(this.availableAt(ogl, p.id)).length);
+        const avAt = id => st.avail ? st.avail[id] || {} : this.availableAt(ogl, id);
+        let origins = planets.filter(p => Object.keys(avAt(p.id)).length);
         // 404 5.4.3.175: para a sugestão rápida só testa os corpos com mais frota (os outros quase nunca dão a melhor opção)
         if(maxOrigins && origins.length > maxOrigins)
         {
-            const power = p => Object.entries(this.availableAt(ogl, p.id)).reduce((t, [id, n]) => t + (this.U[id] ? (this.U[id][0] + this.U[id][1] + this.U[id][2]) * n : 0), 0);
+            const power = p => Object.entries(avAt(p.id)).reduce((t, [id, n]) => t + (this.U[id] ? (this.U[id][0] + this.U[id][1] + this.U[id][2]) * n : 0), 0);
             const pw = origins.map(p => ({ p, v:power(p) })).sort((a, b) => b.v - a.v);
             origins = pw.filter((x, i) => i < maxOrigins && x.v >= pw[0].v * 0.05).map(x => x.p);
         }
@@ -24948,8 +25285,8 @@ const CmdSim =
         {
             const p = origins[i];
             const ctx = this.context(ogl, { ...intel, coords }, p.id, st);
-            const avail = this.availableAt(ogl, p.id);
-            const res = await this.optimize(ctx, avail, (x, txt) => onProgress && onProgress((i + x) / origins.length, `${p.label} (${i + 1}/${origins.length}): ${txt}`));
+            const avail = avAt(p.id);
+            const res = await this.optimize(ctx, avail, Object.assign((x, txt) => onProgress && onProgress((i + x) / origins.length, `${p.label} (${i + 1}/${origins.length}): ${txt}`), { job:onProgress?.job }));
             const best = res.find(e => e.winRate >= 0.95);
             const pk = this.pick(ctx, res);
             if(best) out.push({ p, ctx, e:best, fast:pk.fast, ph:this.perHour(ctx, best) });
@@ -24988,12 +25325,16 @@ const CmdSim =
         try { GM_setValue(`${ogl.DBName}_raidq`, JSON.stringify(q)); } catch(e) {}
     },
     // para cada alvo bom, a melhor frota a partir de qualquer planeta/lua; tabela ordenada pelo lucro por hora de viagem
-    async raidQueue(ogl)
+    async raidQueue(ogl, saved)
     {
         this.style();
+        // 1.0.80: a fila também corre em segundo plano; se já está a correr noutra janela, volta a ela (com ela à vista, é um pedido para recomeçar)
+        const prev = CmdSimBg.find('raidq');
+        if(prev && !saved) { if(!CmdSimBg.visible(prev)) { CmdSimBg.show(prev); return; } CmdSimBg.remove(prev); }
         this.syncIntel(ogl);
-        const st = this.state = this.state || { countDebris:true, defBonus:'report', speedPct:100 };
+        const st = saved ? { ...saved.spec.opts } : (this.state = this.state || { countDebris:true, defBonus:'report', speedPct:100 });
         st.raidTop = st.raidTop || 15;
+        const opts = { raidTop:st.raidTop, defBonus:st.defBonus, speedPct:st.speedPct, countDebris:st.countDebris };
         const f = n => Util.formatToUnits(Math.round(n || 0));
         const fn = n => Util.formatNumber(Math.round(n || 0));
         const planets = this.planetList(ogl);
@@ -25006,7 +25347,7 @@ const CmdSim =
             .filter(r => { try { return !CmdAtk.has(ogl, r.coords); } catch(e) { return true; } }); // 404 5.4.3.141: sem alvos já atacados
         const blind = all.filter(r => r.v.hiddenFleet || r.v.hiddenDef).length;
         const sentN = all.filter(r => q.sent[r.key]).length;
-        const cand = all.filter(r => !r.v.hiddenFleet && !r.v.hiddenDef && !q.sent[r.key]).sort((a, b) => b.L.lootMSU - a.L.lootMSU).slice(0, st.raidTop);
+        const cand = all.filter(r => !r.v.hiddenFleet && !r.v.hiddenDef && !q.sent[r.key] && (!saved || saved.spec.cand.includes(r.key))).sort((a, b) => b.L.lootMSU - a.L.lootMSU).slice(0, st.raidTop);
 
         const box = Util.addDom('div', { class:'dk_sim', style:'max-width:980px;font-size:13.5px;color:#e2e8f0' });
         box.innerHTML = `<h2>🎯 Fila de raids · lucro por hora</h2>
@@ -25017,10 +25358,10 @@ const CmdSim =
             ${sentN ? `<span class="ogl_button dk_rqReset" title="Volta a mostrar os alvos que marcaste como enviados">↺ Mostrar os ${sentN} já enviados</span>` : ''}</div>
             <div class="dk_rqOut"></div>
             <div class="dk_simNote">${blind ? `${blind} alvo(s) com frota/defesa não visível ficaram de fora (espia-os com mais sondas). ` : ''}As naves disponíveis são as que o 404 leu de cada planeta: depois de enviares, abre o planeta ou o Império para atualizar.</div>`;
-        ogl._popup.open(box);
+        if(!saved) ogl._popup.open(box);
         const out = box.querySelector('.dk_rqOut');
-        box.querySelector('.dk_rqTop').onchange = e => { st.raidTop = parseInt(e.target.value); this.raidQueue(ogl); };
-        box.querySelector('.dk_rqSpeed').onchange = e => { st.speedPct = parseInt(e.target.value); this.raidQueue(ogl); };
+        box.querySelector('.dk_rqTop').onchange = e => { st.raidTop = parseInt(e.target.value); this.state = { ...(this.state || {}), ...st }; this.raidQueue(ogl); };
+        box.querySelector('.dk_rqSpeed').onchange = e => { st.speedPct = parseInt(e.target.value); this.state = { ...(this.state || {}), ...st }; this.raidQueue(ogl); };
         const reset = box.querySelector('.dk_rqReset');
         if(reset) reset.onclick = () => { q.sent = {}; this.saveQ(ogl, q); this.raidQueue(ogl); };
         if(!cand.length) { out.innerHTML = '<p>Não há alvos com saque nos relatórios das últimas 48 h. Espia alvos e abre as Mensagens.</p>'; return; }
@@ -25029,25 +25370,31 @@ const CmdSim =
         let stopped = false;
         stop.style.display = '';
         stop.onclick = () => { stopped = true; };
-        out.innerHTML = '<div class="dk_simBar"><i style="width:0%"></i></div><p class="dk_simProg">A analisar…</p>';
-        const prog = (p, txt) => { const b = out.querySelector('.dk_simBar i'); if(b) b.style.width = `${Math.round(Math.min(1, p) * 100)}%`; const pr = out.querySelector('.dk_simProg'); if(pr) pr.textContent = txt; };
+        out.innerHTML = '<div class="dk_simBar"><i style="width:0%"></i></div><p class="dk_simProg">A analisar…</p><div class="dk_simNote">Podes fechar esta janela, mudar de página ou ir para outro separador: continua em segundo plano e fica uma barra no canto.</div>';
+        const job = CmdSimBg.start(ogl, 'raidq', 'Fila de raids', box, { kind:'raidq', opts, cand:cand.map(r => r.key), best:saved?.spec.best || {} }, saved);
+        job.quiet = saved?.state === 'done';
+        this.raidCache = { ...(this.raidCache || {}), ...job.spec.best };
+        try {
+        const prog = (p, txt) => { CmdSimBg.progress(job, p, txt); const b = out.querySelector('.dk_simBar i'); if(b) b.style.width = `${Math.round(Math.min(1, p) * 100)}%`; const pr = out.querySelector('.dk_simProg'); if(pr) pr.textContent = txt; };
         this.raidCache = this.raidCache || {};
         const res = [], lose = [];
-        for(let i = 0; i < cand.length && !stopped && box.isConnected; i++)
+        for(let i = 0; i < cand.length && !stopped; i++)
         {
             const r = cand[i];
-            const ck = `${r.key}|${st.speedPct}|${st.countDebris}|${st.defBonus}`;
+            if(job.stopped) throw CmdSimBg.stopError();
+            const ck = `${r.key}|${opts.speedPct}|${opts.countDebris}|${opts.defBonus}`;
             let best = this.raidCache[ck];
             if(best === undefined)
             {
-                const all = await this.optimizeAll(ogl, r.v, r.coords, st, planets, (p, txt) => prog((i + p) / cand.length, `[${r.coords}] ${i + 1}/${cand.length} · ${txt}`));
+                const all = await this.optimizeAll(ogl, r.v, r.coords, opts, planets, Object.assign((p, txt) => prog((i + p) / cand.length, `[${r.coords}] ${i + 1}/${cand.length} · ${txt}`), { job }));
                 best = all.list[0] || null;
                 this.raidCache[ck] = best;
+                job.memo = {}; // deste alvo só é preciso guardar o melhor
             }
+            job.spec.best[ck] = best;
             if(best && best.e.net > 0) res.push({ r, ...best }); else lose.push(r);
         }
         stop.style.display = 'none';
-        if(!box.isConnected) return;
         res.sort((a, b) => b.ph - a.ph);
         const rows = res.map((x, i) =>
         {
@@ -25071,6 +25418,16 @@ const CmdSim =
         out.querySelectorAll('.dk_rqGo').forEach(a => a.addEventListener('click', () => mark(+a.dataset.i)));
         out.querySelectorAll('.dk_rqDone').forEach(b => b.onclick = () => { mark(+b.dataset.i); b.closest('tr').classList.add('dk_rqSent'); });
         out.querySelectorAll('.dk_rqSim').forEach(b => b.onclick = () => { const x = res[+b.dataset.i]; this.open(ogl, x.r.coords, x.r.type); });
+        CmdSimBg.finish(job, 'done');
+        }
+        catch(error)
+        {
+            stop.style.display = 'none';
+            if(error.simStop) { out.innerHTML = '<p>Análise parada.</p>'; CmdSimBg.finish(job, 'stop'); return; }
+            out.innerHTML = `<p style="color:#f87171">Erro na fila de raids: ${error.message}</p>`;
+            console.warn('404 Sim', error);
+            CmdSimBg.finish(job, 'err');
+        }
     },
 
     // relatórios recentes (inativos e ativos) para escolher o alvo
@@ -25104,24 +25461,30 @@ const CmdSim =
         box.querySelector('.dk_rqOpen').onclick = () => this.raidQueue(ogl);
         ogl._popup.open(box);
     },
-    open(ogl, coords, type)
+    // 1.0.81: saved = trabalho guardado na página anterior (refaz a janela sem a abrir e continua)
+    open(ogl, coords, type, saved)
     {
         coords = (Array.isArray(coords) ? coords.join(':') : String(coords || '')).replace(/[\[\]\s]/g, '');
         if(!type) { const a = ogl.db.spyIntel?.[`${coords}:1`], b = ogl.db.spyIntel?.[`${coords}:3`]; type = b && (!a || b.time > a.time) ? 3 : 1; }
-        const intel = ogl.db.spyIntel?.[`${coords}:${type == 3 ? 3 : 1}`];
+        const intel = saved?.spec.intel || ogl.db.spyIntel?.[`${coords}:${type == 3 ? 3 : 1}`];
         const box = Util.addDom('div', { class:'dk_sim', style:'max-width:900px;font-size:13.5px;color:#e2e8f0' });
         this.style();
         if(!intel) { box.innerHTML = '<h2>⚔ Simulador</h2><p>Não há relatório de espionagem guardado para este alvo. Espia-o primeiro e abre as Mensagens para o 404 ler o relatório.</p>'; ogl._popup.open(box); return; }
         if(!intel.sim) { box.innerHTML = '<h2>⚔ Simulador</h2><p>Este relatório é anterior ao simulador e não tem a composição da frota/defesa. Espia outra vez e abre as Mensagens.</p>'; ogl._popup.open(box); return; }
+        // 1.0.80: se este relatório já está a ser simulado em segundo plano (ou acabou e ainda não foi visto), volta a essa janela
+        const jobKey = `${coords}:${type}@${intel.time}`;
+        const running = CmdSimBg.find(jobKey);
+        if(running && !saved) { if(!running.seen) { CmdSimBg.show(running); return; } CmdSimBg.remove(running); }
         const planets = this.planetList(ogl);
         const fleetValue = id => { const a = this.availableAt(ogl, id); return Object.entries(a).reduce((t, [k, n]) => t + (this.U[k][4] || 0) * n, 0); };
         const best0 = planets.slice().sort((a, b) => (fleetValue(b.id) > 0) - (fleetValue(a.id) > 0) || this.distance(ogl, a.coords, coords) - this.distance(ogl, b.coords, coords))[0];
-        const st = this.state = this.state || { countDebris:true, defBonus:'report', speedPct:100 };
+        const st = saved ? { ...saved.spec.opts } : (this.state = this.state || { countDebris:true, defBonus:'report', speedPct:100 });
         // 404 5.4.3.114: o planeta selecionado no jogo só é a origem se tiver naves e estiver na galáxia do alvo; senão, o mais perto com naves
         const curID = ogl.account?.currentPlanetID || ogl.currentPlanet?.obj?.id;
         const cur = planets.find(p => p.id == curID);
         // 404 5.4.3.170: a origem é SEMPRE o planeta/lua escolhido no jogo (só se não o encontrar é que usa o mais perto com naves)
-        if(cur) st.originID = cur.id;
+        if(saved) {} // fica a origem do cálculo guardado
+        else if(cur) st.originID = cur.id;
         else st.originID = best0?.id;
         const f = n => Util.formatToUnits(Math.round(n || 0));
         const fn = n => Util.formatNumber(Math.round(n || 0));
@@ -25157,27 +25520,43 @@ const CmdSim =
         const read = () => { st.originID = box.querySelector('.dk_simOrigin').value; st.defBonus = box.querySelector('.dk_simBonus').value; st.speedPct = parseInt(box.querySelector('.dk_simSpeed').value); st.countDebris = box.querySelector('.dk_simDebris').checked; };
         const out = box.querySelector('.dk_simOut');
         const ctxNow = () => { read(); return this.context(ogl, { ...intel, coords }, st.originID, st); };
-        const bar = () => { out.innerHTML = '<div class="dk_simBar"><i style="width:0%"></i></div><p class="dk_simProg">A procurar…</p>'; return (p, txt) => { const b = out.querySelector('.dk_simBar i'); if(b) b.style.width = `${Math.round(Math.min(1, p) * 100)}%`; const pr = out.querySelector('.dk_simProg'); if(pr) pr.textContent = txt; }; };
-        let busy = false;
-        const guard = fn => async () => { if(busy) return; busy = true; try { await fn(); } catch(error) { out.innerHTML = `<p style="color:#f87171">Erro no simulador: ${error.message}</p>`; console.warn('404 Sim', error); } finally { busy = false; } };
+        let job = null;
+        const bar = () => { out.innerHTML = '<div class="dk_simBar"><i style="width:0%"></i></div><p class="dk_simProg">A procurar…</p><div class="dk_simBtns"><span class="ogl_button dk_simStop">⏹ Parar</span></div><div class="dk_simNote">Podes fechar esta janela, mudar de página ou ir para outro separador: continua em segundo plano e fica uma barra no canto.</div>'; const j = job; out.querySelector('.dk_simStop').onclick = () => CmdSimBg.stop(j); return Object.assign((p, txt) => { CmdSimBg.progress(j, p, txt); const b = out.querySelector('.dk_simBar i'); if(b) b.style.width = `${Math.round(Math.min(1, p) * 100)}%`; const pr = out.querySelector('.dk_simProg'); if(pr) pr.textContent = txt; }, { job:j }); };
+        const acts = {};
+        const guard = (fn, label, kind) => acts[kind] = async back =>
+        {
+            const old = back?.spec ? back : null; // o clique passa um evento, a retoma passa o trabalho guardado
+            if(job?.state === 'run') return;
+            read();
+            const avail = old?.state === 'done' ? old.spec.avail : Object.fromEntries(planets.map(p => [p.id, this.availableAt(ogl, p.id)]));
+            const j = job = CmdSimBg.start(ogl, jobKey, `[${coords}]${type == 3 ? ' 🌙' : ''} ${label}`, box, { kind, coords, type, intel, opts:{ originID:st.originID, defBonus:st.defBonus, speedPct:st.speedPct, countDebris:st.countDebris }, avail }, old);
+            j.quiet = old?.state === 'done';
+            try { await fn(); CmdSimBg.finish(j, 'done'); }
+            catch(error)
+            {
+                if(error.simStop) { out.innerHTML = '<p>Cálculo parado.</p>'; CmdSimBg.finish(j, 'stop'); return; }
+                out.innerHTML = `<p style="color:#f87171">Erro no simulador: ${error.message}</p>`;
+                console.warn('404 Sim', error);
+                CmdSimBg.finish(j, 'err');
+            }
+        };
         const noShips = '<p>Este planeta não tem naves (ou o 404 ainda não leu: abre a Vista do Império).</p>';
         box.querySelector('.dk_simAll').onclick = guard(async () =>
         {
             const ctx = ctxNow();
-            const avail = this.availableAt(ogl, st.originID);
+            const avail = job.spec.avail[st.originID] || {};
             if(!Object.keys(avail).length) { out.innerHTML = noShips; return; }
             out.innerHTML = '<p>A simular…</p>';
-            await new Promise(r => setTimeout(r, 30));
-            const e = this.evaluate(ctx, avail, 20, 20000); // 1.0.36: 20 corridas em vez de 10
-            out.innerHTML = this.render(ogl, ctx, [e], coords, type, 'Frota toda') + (e.winRate >= 0.95 ? '' : await this.why(ogl, ctx, avail));
-        });
+            const prog = bar();
+            const e = await this.evaluateBg(ctx, avail, 20, 20000, job); // 1.0.36: 20 corridas em vez de 10
+            out.innerHTML = this.render(ogl, ctx, [e], coords, type, 'Frota toda') + (e.winRate >= 0.95 ? '' : await this.why(ogl, ctx, avail, prog));
+        }, 'Frota toda', 'all');
         box.querySelector('.dk_simOpt').onclick = guard(async () =>
         {
             const ctx = ctxNow();
-            const avail = this.availableAt(ogl, st.originID);
+            const avail = job.spec.avail[st.originID] || {};
             if(!Object.keys(avail).length) { out.innerHTML = noShips; return; }
             const prog = bar();
-            const t0 = Date.now();
             const list = await this.optimize(ctx, avail, prog);
             const won = list.some(e => e.winRate >= 0.95);
             const why = won ? '' : await this.why(ogl, ctx, avail, prog);
@@ -25191,23 +25570,23 @@ const CmdSim =
                 html += this.footNote(ctx);
             }
             else if(list.length) html = this.render(ogl, ctx, list.slice(0, 4), coords, type, null);
-            out.innerHTML = html + why + `<div class="dk_simNote">Procura feita em ${((Date.now() - t0) / 1000).toFixed(1)} s.</div>`;
-        });
+            out.innerHTML = html + why + `<div class="dk_simNote">Procura feita em ${(((job.doneAt || Date.now()) - job.at) / 1000).toFixed(1)} s.</div>`;
+        }, 'Frota ótima', 'opt');
         // 404 5.4.3.169: procura em todos os planetas/luas; também corre sozinha quando a origem escolhida não ganha
         const runEvery = async (prefix = '') =>
         {
             read();
+            const opts = { ...st, avail:job.spec.avail }; // 1.0.80: opções fixas, para outra janela aberta entretanto não as mudar a meio
             const prog = bar();
-            const t0 = Date.now();
-            const r = await this.optimizeAll(ogl, intel, coords, st, planets, prog);
-            const head = `<div class="dk_simNote">Testados ${r.tested} planetas/luas com naves · ordenado pelo lucro por hora de viagem (ida e volta) · ${((Date.now() - t0) / 1000).toFixed(1)} s.</div>`;
+            const r = await this.optimizeAll(ogl, intel, coords, opts, planets, prog);
+            const head = `<div class="dk_simNote">Testados ${r.tested} planetas/luas com naves · ordenado pelo lucro por hora de viagem (ida e volta) · ${(((job.doneAt || Date.now()) - job.at) / 1000).toFixed(1)} s.</div>`;
             if(!r.list.length)
             {
                 // explica a partir do planeta/lua com mais frota (não do mais perto)
                 const main = planets.slice().sort((a, b) => fleetValue(b.id) - fleetValue(a.id))[0];
                 const mid = main?.id || st.originID;
-                const ctx = this.context(ogl, { ...intel, coords }, mid, st);
-                out.innerHTML = prefix + head + `<p>Nenhum planeta ou lua tem frota que ganhe este combate em ≥95% das simulações.${main ? ` Explicação a partir de <b>${main.label}</b>, onde tens mais frota:` : ''}</p>` + await this.why(ogl, ctx, this.availableAt(ogl, mid), prog);
+                const ctx = this.context(ogl, { ...intel, coords }, mid, opts);
+                out.innerHTML = prefix + head + `<p>Nenhum planeta ou lua tem frota que ganhe este combate em ≥95% das simulações.${main ? ` Explicação a partir de <b>${main.label}</b>, onde tens mais frota:` : ''}</p>` + await this.why(ogl, ctx, opts.avail[mid] || {}, prog);
                 return;
             }
             // 404 5.4.3.168: 💰 maior lucro e ⚡ mais rápida, de qualquer planeta/lua (1.0.62: ordena pelo limite prudente, rankKey)
@@ -25221,7 +25600,7 @@ const CmdSim =
             const others = r.list.filter(x => x !== roi && (!fast || x.e !== fast.e)).slice(0, 3);
             out.innerHTML = prefix + head + picks + (others.length ? '<div class="dk_simNote"><b>Outros planetas/luas</b> (por lucro/hora):</div>' + others.map(x => this.render(ogl, x.ctx, [x.e], coords, type, x.p.label, true)).join('') : '') + this.footNote(r.list[0].ctx);
         };
-        box.querySelector('.dk_simEvery').onclick = guard(() => runEvery());
+        box.querySelector('.dk_simEvery').onclick = guard(() => runEvery(), 'Todos os planetas', 'every');
         // 404 1.0.44 · lembrete «por reciclar»: ao preencher o envio, guarda-se o
         // trabalho (a delegação sobrevive aos re-renders do .dk_simOut); ao ir
         // recolher pela Galáxia, limpa-se. Nada é enviado sozinho.
@@ -25243,6 +25622,7 @@ const CmdSim =
             const gal = ev.target.closest?.('a.dk_simGal');
             if(gal && gal.dataset.recCoords) this.recClearCoords(ogl, gal.dataset.recCoords);
         });
+        if(saved) { acts[saved.spec.kind]?.(saved); return; }
         ogl._popup.open(box);
     },
     footNote(ctx)
@@ -31486,6 +31866,20 @@ const CmdVersion =
 {
     LOG:
     [
+        { v:'2.0.37', date:'16/12/2026', changes:
+        [
+            '👁 Espiar a partir dos Alvos em qualquer página: o globo e a lua já não te mandam para o Envio de Frota. Abrem a Galáxia com o painel aberto e o alvo marcado a azul; aí, 1 toque envia as sondas sem sair da página.',
+            '👁 Botão novo «espiar daqui» no painel (fora da Galáxia): leva-te ao primeiro alvo da lista ainda por espiar.',
+            'Continua a ser 1 toque teu = 1 alvo: nada é enviado sozinho ao chegar à Galáxia. Os alvos em PNA continuam bloqueados.',
+        ] },
+        { v:'2.0.36', date:'15/12/2026', changes:
+        [
+            '⚔ Simulador em segundo plano: podes fechar a janela, mudar de página ou de planeta, ou ir para outro separador enquanto ele procura a frota. Fica uma barra no canto com o progresso; toca nela para ver o resultado. O ✕ da barra pára o cálculo. Vale também para a Fila de raids.',
+            '📄 Se mudares de página com um resultado aberto, ele fica na barra da página seguinte.',
+            '🔔 Se a simulação acabar com o separador escondido, o browser mostra um aviso no computador.',
+            '🧬 Tecla U na Galáxia corrigida: dava «botão Descobertas do jogo não encontrado» mesmo com o botão à vista. Continua a ser 1 tecla = 1 clique no botão do jogo.',
+            '⚠ A simulação só se perde se fechares o separador ou o browser (fica guardada até 2 horas). As fórmulas do simulador não mudam.',
+        ] },
         { v:'1.0.79', date:'13/12/2026', changes:
         [
             '👁 Painel de Alvos — nova vista «👁 só espiados»: TODOS os alvos com relatório de espionagem, sem o limite de 150 linhas da vista normal. Era este o resto da queixa «as espiagens não aparecem todas»: com a ordenação por distância, os espiados longe de ti (1:227, 1:375, galáxia 2…) ficavam para lá das 150 linhas mostradas, e um alvo ATIVO espiado nem sequer vive no separador dos Inativos. A vista nova junta inativos e ativos (cada linha marcada «ativo» ou com a letra de inativo) e até alvos que só existem no relatório. Toca na pílula «👁 só espiados» para entrar e sair; a ordenação e o «tirar atacados» continuam a valer, os outros filtros são da vista normal.',
