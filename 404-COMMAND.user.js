@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.37
+// @version         2.0.39
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND (aliança 404 · Fleet Not Found, baseado no OGLight 5.4.3, MIT): expedições, amortização em MSU, alvos e espionagem, simulador, comparador da aliança e partilha diária com a folha da aliança
@@ -107,9 +107,125 @@ GM_addStyle(`#planetList .smallplanet{position:relative!important;box-sizing:bor
  #planetList .smallplanet .ogl_sideIconInfo>*{color:#7dd3fc!important;font-size:10px!important}
 #planetList .smallplanet .ogl_sideIconBottom .ogl_fleetIcon:before{transform:scaleX(-1)!important}
 #planetList .smallplanet .ogl_todoIcon{color:#7dd3fc!important}
+#planetList .smallplanet .ogl_todoIcon.dk_todoSent{color:#4ade80!important}
+#planetList .smallplanet .ogl_todoIcon.dk_todoPart{color:#facc15!important}
 #planetList .smallplanet .ogl_todoIcon:hover,#planetList .smallplanet .ogl_fleetIcon:hover{color:var(--ogl)!important}
 #planetList .smallplanet .ogl_sideIconTop:empty,#planetList .smallplanet .ogl_sideIconBottom:empty,#planetList .smallplanet .ogl_sideIconInfo:empty{display:none!important}
 #planetList .smallplanet .ogl_fleetIcon:after,#planetList .smallplanet .ogl_todoIcon:after{display:inline-block!important;min-width:12px!important;text-align:left!important;font-family:Verdana,Arial,SunSans-Regular,sans-serif!important;font-size:12px!important;font-weight:700!important}`);
+// =====================================================================================
+// 404 2.0.38 · CmdCalc — cálculos partilhados da calculadora de ganhos (puros, testáveis à parte)
+// Diagnóstico de 19.12.2026 (CCQ-calculadora-diagnostico.md):
+//  (1) o ganho do ESPAÇO 18 (Melhoramento de Descobridor) não pode aparecer como ganho do
+//      edifício que treina a T3 (CCQ / Oriktorium / Fórum / Neurocalibragem). Esse edifício
+//      só antecipa a abertura do espaço 18: o valor é INDIRETO e de uma vez só
+//      (dias poupados × ganho/dia do espaço 18). Só compensa se esse valor ≥ custo; o
+//      retorno é «dias até o espaço 18 abrir com o nível novo + custo ÷ ganho do espaço 18».
+//  (2) os selos nas páginas são invalidados quando a medição muda (assinatura com o retorno).
+//  (3) o ritmo da T3 deixa de saltar a cada leitura: reta dos mínimos quadrados pelos pontos de mudança,
+//      e histerese (só muda se passarem 6 h E a diferença for > 25%).
+//  (4) produção da conta: UMA função (prodModel de cada planeta, soma conferida) para todas
+//      as vistas da Central, com cache de 60 s.
+// =====================================================================================
+const CmdCalc =
+{
+    SEG_MIN_MS:6 * 3600000,     // troço mínimo entre duas leituras da T3
+    HIST_MS:14 * 864e5,         // janela de leituras
+    HOLD_MS:6 * 3600000,        // histerese: o valor guardado vale pelo menos 6 h…
+    HOLD_PCT:0.25,              // …e só muda se a diferença passar 25%
+
+    // ritmo da T3 (população/dia), robusto: as leituras repetidas são cópias da última leitura (não são
+    // «crescimento zero»), por isso fica-se com o 1.º ponto de cada valor novo + a última leitura, e o ritmo
+    // é a reta dos mínimos quadrados por esses pontos (uma leitura nova mexe pouco no valor). Precisa de ≥ 6 h.
+    t3Rate(hist, now)
+    {
+        const h = (hist || []).filter(e => Array.isArray(e) && now - e[0] < this.HIST_MS && e[1] >= 0).sort((a, b) => a[0] - b[0]);
+        if(h.length < 2 || h[h.length - 1][0] - h[0][0] < this.SEG_MIN_MS) return null;
+        const pts = [];
+        h.forEach((e, i) => { if(!i || e[1] != h[i - 1][1]) pts.push(e); });
+        const last = h[h.length - 1];
+        if(pts[pts.length - 1] !== last) pts.push(last);
+        if(pts.length < 2) return 0;
+        const xs = pts.map(p => p[0] / 864e5), ys = pts.map(p => p[1]);
+        const mx = xs.reduce((a, x) => a + x, 0) / xs.length, my = ys.reduce((a, y) => a + y, 0) / ys.length;
+        const sxx = xs.reduce((a, x) => a + (x - mx) ** 2, 0), sxy = xs.reduce((a, x, i) => a + (x - mx) * (ys[i] - my), 0);
+        return sxx > 0 ? sxy / sxx : null;
+    },
+
+    // histerese: devolve o valor estável guardado em mem[key] (objecto da base de dados)
+    stable(mem, key, fresh, now)
+    {
+        if(!mem) return fresh;
+        const cur = mem[key];
+        if(fresh === null || fresh === undefined || !isFinite(fresh)) return cur ? cur.v : fresh;
+        if(cur && isFinite(cur.v))
+        {
+            const young = now - (cur.at || 0) < this.HOLD_MS;
+            const near = Math.abs(fresh - cur.v) <= Math.abs(cur.v) * this.HOLD_PCT;
+            if(young || near) return cur.v;
+        }
+        mem[key] = { v:fresh, at:now };
+        return fresh;
+    },
+
+    // valor INDIRETO de um edifício que treina a T3 (ou de mais população): abre o espaço 18 mais cedo.
+    // missing = T3 que falta · rate = T3/dia agora · rateNew = T3/dia com o nível novo · v18 = MSU/dia do espaço 18
+    t3Value({ missing, rate, rateNew, v18, cost, addNow = 0 })
+    {
+        const out = { indirect:true, pays:false, tNow:Infinity, tNew:Infinity, saved:0, benefit:0, days:Infinity, gainEq:0 };
+        if(!(rate > 0) || !(v18 > 0) || !(cost > 0)) return out;
+        out.tNow = missing / rate;
+        out.tNew = Math.max(0, missing - addNow) / Math.max(rate, rateNew || rate);
+        out.saved = Math.max(0, out.tNow - out.tNew);
+        out.benefit = out.saved * v18;                      // MSU ganhos UMA vez (o espaço 18 abre mais cedo)
+        out.pays = out.benefit >= cost;
+        if(out.pays)
+        {
+            out.days = out.tNew + cost / v18;               // retorno: espera até abrir + tempo a pagar com o espaço 18
+            out.gainEq = cost / out.days;                   // equivalente em MSU/dia (só para ordenar a fila), rotulado «indireto»
+        }
+        return out;
+    },
+
+    // assinatura dos selos de uma página: muda quando muda o retorno (não só o nível)
+    badgeSig(comp, pid, opts)
+    {
+        const r = d => !isFinite(d) ? 'inf' : d >= 1e9 ? 'med' : d < 10 ? d.toFixed(1) : String(Math.round(d));
+        return comp + '|' + pid + '|' + (opts || []).map(o => `${o.techID}:${o.level}:${o.awaiting ? 'med' : r(o.days)}:${o.busyUntil > Date.now() ? 1 : 0}:${o.centreBlockedUntil > Date.now() ? 1 : 0}`).join(',');
+    },
+
+    // produção da conta por dia (prodModel de cada planeta) — fonte única para as vistas da Central
+    production(ogl, force)
+    {
+        const now = Date.now();
+        if(!force && this._prod && now - this._prod.at < 60000 && this._prod.n == (ogl?.account?.planets || []).length) return this._prod.v;
+        const ratio = ogl?.db?.options?.msu || '3:2:1';
+        const out = { metal:0, crystal:0, deut:0, base:{ metal:0, crystal:0, deut:0 }, msu:0, baseMsu:0, planets:[], models:[], read:0, at:now };
+        (ogl?.account?.planets || []).forEach(p =>
+        {
+            const db = ogl.db.myPlanets?.[p.id];
+            if(!db || db.type == 'moon') return;
+            try
+            {
+                const m = ogl._account.prodModel(p.id, p.coords);
+                out.models.push(m);
+                const t = { metal:(m.total.metal || 0) * 24, crystal:(m.total.crystal || 0) * 24, deut:(m.total.deut || 0) * 24 };
+                const b = { metal:(m.base.metal || 0) * 24, crystal:(m.base.crystal || 0) * 24, deut:(m.base.deut || 0) * 24 };
+                ['metal', 'crystal', 'deut'].forEach(r => { out[r] += t[r]; out.base[r] += b[r]; });
+                out.planets.push({ id:p.id, coords:p.coords, name:ogl._dom?.planet?.[p.id]?._ogl?.name || db.name || p.coords, ...t, msu:Util.getMSURaw(t.metal, t.crystal, t.deut, ratio) });
+                out.read++;
+            }
+            catch(e) {}
+        });
+        out.msu = Util.getMSURaw(out.metal, out.crystal, out.deut, ratio);
+        out.baseMsu = Util.getMSURaw(out.base.metal, out.base.crystal, out.base.deut, ratio);
+        // soma conferida: o total tem de ser a soma das linhas (diferença > 0,1% → aviso na consola)
+        const check = out.planets.reduce((a, x) => a + x.msu, 0);
+        if(out.msu > 0 && Math.abs(check - out.msu) / out.msu > 0.001) console.warn('404 produção: total ≠ soma das linhas', out.msu, check);
+        this._prod = { at:now, n:(ogl?.account?.planets || []).length, v:out };
+        return out;
+    },
+};
+
 const cmdSafeOn = () => { try { return unsafeWindow.ogl?.db?.options?.cmdSafeMode !== false; } catch(e) { return true; } };
 const cmdBg = fn => function(...args) { if(document.hidden || cmdSafeOn()) return; return fn.apply(this, args); };
 
@@ -11041,10 +11157,12 @@ class AccountManager extends Manager
             <div class="ogl_icon ogl_deut"></div>
         `});
 
+        const lineSum = { prodMetal:0, prodCrystal:0, prodDeut:0, n:0 }; // 2.0.38: o total da aba = soma das linhas desta aba
         document.querySelectorAll('.smallplanet .planetlink').forEach(item =>
         {
             const planet = this.ogl.db.myPlanets[item._ogl.id];
             if(!planet) return;
+            lineSum.prodMetal += planet.prodMetal || 0; lineSum.prodCrystal += planet.prodCrystal || 0; lineSum.prodDeut += planet.prodDeut || 0; lineSum.n++;
 
             const metalUpgrade = Object.values(planet.upgrades?.baseBuilding || {}).find(e => e.id == 1);
             const crystalUpgrade = Object.values(planet.upgrades?.baseBuilding || {}).find(e => e.id == 2);
@@ -11100,15 +11218,15 @@ class AccountManager extends Manager
             <div class="ogl_invisible"></div>
             <div class="ogl_metal">
                 <strong>${Util.formatNumber(this.cumul.planet.mineMetal / this.cumul.planet.count, 1)}</strong>
-                <small>+${Util.formatToUnits(Math.round((this.cumul.planet.prodMetal || 0) * 24))}</small>
+                <small>+${Util.formatToUnits(Math.round((lineSum.prodMetal || 0) * 24))}</small>
             </div>
             <div class="ogl_crystal">
                 <strong>${Util.formatNumber(this.cumul.planet.mineCrystal / this.cumul.planet.count, 1)}</strong>
-                <small>+${Util.formatToUnits(Math.round((this.cumul.planet.prodCrystal || 0) * 24))}</small>
+                <small>+${Util.formatToUnits(Math.round((lineSum.prodCrystal || 0) * 24))}</small>
             </div>
             <div class="ogl_deut">
                 <strong>${Util.formatNumber(this.cumul.planet.mineDeut / this.cumul.planet.count, 1)}</strong>
-                <small>+${Util.formatToUnits(Math.round((this.cumul.planet.prodDeut || 0) * 24))}</small>
+                <small>+${Util.formatToUnits(Math.round((lineSum.prodDeut || 0) * 24))}</small>
             </div>
         `});
 
@@ -11693,13 +11811,11 @@ class AccountManager extends Manager
             const lfClassNow = (this.ogl.db.lfBonuses?.Characterclasses3?.bonus || 0) / 100;
 
             // ritmo medido da T3 em cada planeta (pelo menos 6 h entre a 1.ª e a última leitura, últimos 14 dias)
-            const rateOf = d =>
-            {
-                const h = (d?.lfT3Hist || []).filter(e => Date.now() - e[0] < 14 * 864e5);
-                if(h.length < 2) return null;
-                const dd = (h[h.length - 1][0] - h[0][0]) / 864e5;
-                return dd >= 0.25 ? (h[h.length - 1][1] - h[0][1]) / dd : null;
-            };
+            // 2.0.38 · mediana dos troços de ≥ 6 h + histerese (6 h / 25%): a Fila deixava de ter ordem fixa
+            // porque o ritmo (1.ª → última leitura) mudava a cada leitura nova (Neurocalibragem a3-h: 438 d ↔ 954 d num minuto)
+            const t3Now = Date.now();
+            const t3Mem = this.ogl.db.cmdT3RateMem = this.ogl.db.cmdT3RateMem || {};
+            const rateOf = d => d ? CmdCalc.stable(t3Mem, 'r' + (d.id || d.coords), CmdCalc.t3Rate(d.lfT3Hist, t3Now), t3Now) : null;
             // quanto cada nível do edifício T3 acelera o treino: regressão (ritmo ~ nível) entre os planetas da mesma raça já medidos
             const slopeByRace = {};
             Object.entries(supIds).forEach(([race, ids]) =>
@@ -11758,24 +11874,25 @@ class AccountManager extends Manager
                 const qCost = Util.getMSU(qTech.target.metal, qTech.target.crystal, qTech.target.deut, ratio);
                 const pct18 = (Datafinder.getTech(14218)?.bonus1BaseValue || 0) * this.lfTechMult(ap.id, 14218);
                 const tm18 = this.trackerExpeModel(expeNow, 0, lfClassNow); const v18 = tm18 ? tm18.E * tm18.perExpe * pct18 / 100 / (1 + lfClassNow) : expeNow.msu > 0 ? expeNow.msu * pct18 / 100 / (1 + lfClassNow) : 0; // nv 1 do Melhoramento de Descobridor
-                const rate = rateOf(planet), sl = slopeByRace[planet.lifeform];
+                const rate = rateOf(planet);
                 const missing = Math.max(0, lock18.need - (t.pop?.[2] || 0));
-                const q = { ...base, techID:ids[1], name:nameOf(ids[1]) + ' (abre o espaço 18 mais cedo)', level:qL + 1, kind:'support',
+                const q = { ...base, techID:ids[1], name:nameOf(ids[1]) + ' (abre o espaço 18 mais cedo · valor indireto)', level:qL + 1, kind:'support', indirect:true,
                     cost:{ metal:qTech.target.metal, crystal:qTech.target.crystal, deut:qTech.target.deut }, costMSU:qCost };
-                if(rate === null || !sl || rate <= 0 || !v18)
+                if(rate === null || rate <= 0 || !v18 || qL < 1)
                 {
                     // sem medição suficiente: fica no fim da fila, à espera
                     options.push({ ...q, gainPerDay:0, gainMSUPerDay:0, days:1e9, awaiting:true,
-                        supportNote:rate === null ? 'à espera de medição: o ritmo da T3 precisa de 2 leituras com 6 h de intervalo' : !sl ? 'à espera de medição: faltam planetas medidos com níveis diferentes para saber quanto vale cada nível' : rate <= 0 ? 'a T3 deste planeta não está a subir' : 'sem expedições registadas para dar valor ao espaço 18' });
+                        supportNote:rate === null ? 'a medir: o ritmo da T3 precisa de leituras com pelo menos 6 h de intervalo' : rate <= 0 ? 'a medir: a T3 deste planeta não está a subir' : !v18 ? 'a medir: sem expedições registadas para dar valor ao espaço 18' : 'a medir: edifício ainda no nível 0' });
                     return;
                 }
-                const tNow = missing / rate, tNew = missing / (rate + sl.slope);
-                const saved = Math.max(0, tNow - tNew); // dias que o espaço 18 abre mais cedo
-                // 404 5.5.0.020: quando o espaço 18 já está quase a abrir (tNew muito pequeno) a divisão explodia (ex.: 385 M MSU/dia).
-                // Um edifício que só antecipa o espaço 18 nunca vale mais por dia do que o próprio espaço 18 (v18) e conta-se num horizonte de ≥ 30 dias.
-                const gain = tNew > 0 ? Math.min(v18, v18 * saved / Math.max(30, tNew)) : 0;
-                options.push({ ...q, gainPerDay:Math.round(gain), gainMSUPerDay:gain, days:gain > 0 ? qCost / gain : Infinity,
-                    supportNote:`espaço 18 abre ≈ ${saved.toFixed(1).replace('.', ',')} dias mais cedo (${Math.round(tNow)} → ${Math.round(tNew)} dias; +${Math.round(sl.slope / 1e3)}k T3/dia por nível, medido em ${sl.n} planetas)` });
+                // 2.0.38 · cada nível = +1 ponto percentual de conversão T2→T3 (nv 9 = 9%, nv 10 = 10%): o ritmo sobe (L+1)/L.
+                // O ganho/dia do espaço 18 NUNCA é o ganho deste edifício: o valor é indireto e de uma vez (dias poupados × espaço 18).
+                const val = CmdCalc.t3Value({ missing, rate, rateNew:rate * (qL + 1) / qL, v18, cost:qCost });
+                const fdd = d => d < 10 ? d.toFixed(1).replace('.', ',') : String(Math.round(d));
+                options.push({ ...q, gainPerDay:Math.round(val.gainEq), gainMSUPerDay:val.gainEq, days:val.days, t3Value:val,
+                    supportNote:val.pays
+                        ? `valor indireto: o espaço 18 abre ≈ ${fdd(val.saved)} dias mais cedo (${fdd(val.tNow)} → ${fdd(val.tNew)} d) × ${Util.formatNumber(Math.round(v18))} MSU/dia do espaço 18 = ${Util.formatNumber(Math.round(val.benefit))} MSU de uma vez · retorno = espera ${fdd(val.tNew)} d + custo ÷ espaço 18`
+                        : `não compensa: o espaço 18 abre só ≈ ${fdd(val.saved)} dias mais cedo (${fdd(val.tNow)} → ${fdd(val.tNew)} d) — vale ${Util.formatNumber(Math.round(val.benefit))} MSU de uma vez, menos do que custa (${Util.formatNumber(Math.round(qCost))} MSU)` });
             });
             // 404 5.4.3.182 · habitação + comida: mais população em todos os níveis → a T3 chega mais cedo aos 448M do espaço 18
             // (os colegas com o espaço 18 aberto têm habitação 73 / comida 82 e Computação Quântica baixa: o travão é a população)
@@ -11793,7 +11910,7 @@ class AccountManager extends Manager
                     if(pts.length < 3 || new Set(pts.map(p => p[0])).size < 2) return;
                     const mx = pts.reduce((a, p) => a + p[0], 0) / pts.length, my = pts.reduce((a, p) => a + p[1], 0) / pts.length;
                     const sxx = pts.reduce((a, p) => a + (p[0] - mx) ** 2, 0), sxy = pts.reduce((a, p) => a + (p[0] - mx) * (p[1] - my), 0);
-                    if(sxx > 0 && sxy > 0) growByRace[race] = { g:Math.min(0.25, Math.exp(sxy / sxx) - 1), n:pts.length };
+                    if(sxx > 0 && sxy > 0) growByRace[race] = { g:CmdCalc.stable(t3Mem, 'g' + race, Math.min(0.25, Math.exp(sxy / sxx) - 1), t3Now), n:pts.length }; // 2.0.38: histerese
                 });
                 (this.ogl.account.planets || []).forEach(ap =>
                 {
@@ -11820,14 +11937,19 @@ class AccountManager extends Manager
                             supportNote:!gr ? 'à espera de medição: faltam planetas da mesma raça com habitação diferente' : !v18 ? 'sem expedições registadas para dar valor ao espaço 18' : 'espaço 18 já tem população suficiente' });
                         return;
                     }
-                    // um nível a mais sobe a T3 em g% (de forma duradoura); dias poupados = esse acréscimo ao ritmo atual de treino
+                    // 2.0.38 · um nível a mais sobe a T3 em g% (de forma duradoura): o espaço 18 abre mais cedo — valor INDIRETO
+                    if(!(rate > 0))
+                    {
+                        options.push({ ...o, gainPerDay:0, gainMSUPerDay:0, days:1e9, awaiting:true, indirect:true, supportNote:'a medir: o ritmo da T3 precisa de leituras com pelo menos 6 h de intervalo' });
+                        return;
+                    }
                     const add = t3 * gr.g;
-                    const r = rate && rate > 0 ? rate : add / 30; // sem ritmo medido: assume que o acréscimo leva ~30 dias a chegar
-                    const tNow = missing / r, tNew = Math.max(0, missing - add) / r;
-                    const saved = Math.max(0, tNow - tNew);
-                    const gain = Math.min(v18, v18 * saved / Math.max(30, tNew + 1)); // 404 5.5.0.020: mesmo limite do edifício T3
-                    options.push({ ...o, gainPerDay:Math.round(gain), gainMSUPerDay:gain, days:gain > 0 ? costMSU / gain : Infinity,
-                        supportNote:`T3 ${Math.round(t3 / 1e6)}M de ${Math.round(lock18.need / 1e6)}M · +${(gr.g * 100).toFixed(1).replace('.', ',')}% T3 por nível de habitação (medido em ${gr.n} planetas) · espaço 18 ≈ ${saved.toFixed(1).replace('.', ',')} dias mais cedo · Melhoria de Descobridor é Kaelesh: confirma o nível da forma de vida` });
+                    const val = CmdCalc.t3Value({ missing, rate, rateNew:rate, v18, cost:costMSU, addNow:add });
+                    const fdd = d => d < 10 ? d.toFixed(1).replace('.', ',') : String(Math.round(d));
+                    options.push({ ...o, indirect:true, gainPerDay:Math.round(val.gainEq), gainMSUPerDay:val.gainEq, days:val.days, t3Value:val,
+                        supportNote:`T3 ${Math.round(t3 / 1e6)}M de ${Math.round(lock18.need / 1e6)}M · +${(gr.g * 100).toFixed(1).replace('.', ',')}% T3 por nível (medido em ${gr.n} planetas) · ` + (val.pays
+                            ? `valor indireto: espaço 18 ≈ ${fdd(val.saved)} dias mais cedo = ${Util.formatNumber(Math.round(val.benefit))} MSU de uma vez`
+                            : `não compensa: espaço 18 só ≈ ${fdd(val.saved)} dias mais cedo (${Util.formatNumber(Math.round(val.benefit))} MSU < custo)`) + ' · Melhoria de Descobridor é Kaelesh: confirma o espaço 18' });
                 });
             }
         }
@@ -12711,10 +12833,12 @@ class AccountManager extends Manager
 
         // produção total (modelo Nexus) para os KPIs
         const planets = (this.ogl.account.planets || []).filter(p => this.ogl.db.myPlanets?.[p.id] && this.ogl.db.myPlanets[p.id].type != 'moon');
-        const models = planets.map(p => this.prodModel(p.id, p.coords));
+        // 2.0.38 · produção da fonte única (CmdCalc.production): a mesma em todas as vistas
+        const P0 = CmdCalc.production(this.ogl);
+        const models = P0.models;
         const sum = key => models.reduce((t, m) => { t.metal += m[key].metal; t.crystal += m[key].crystal; t.deut += m[key].deut; return t; }, { metal:0, crystal:0, deut:0 });
-        const totalH = sum('total'), baseH = sum('base');
-        const prodDayMSU = Util.getMSURaw(totalH.metal, totalH.crystal, totalH.deut, ratio) * 24; // 1.0.18: sem ceil no valor horário
+        const totalH = { metal:P0.metal / 24, crystal:P0.crystal / 24, deut:P0.deut / 24 }, baseH = { metal:P0.base.metal / 24, crystal:P0.base.crystal / 24, deut:P0.base.deut / 24 };
+        const prodDayMSU = P0.msu;
         const stockAll = bodies.reduce((t, b) => { t.metal += b.stock.metal; t.crystal += b.stock.crystal; t.deut += b.stock.deut; return t; }, { metal:0, crystal:0, deut:0 });
         const best = options.find(o => !o.busyUntil && !(o.centreBlockedUntil > Date.now())) || options.find(o => !(o.centreBlockedUntil > Date.now())) || options[0]; // 1.0.69: centro LF bloqueado nunca é o «Melhor retorno» (na 1.0.68 o busyUntil dele é o da fila de edifícios LF — normalmente 0 — e passava)
 
@@ -13525,7 +13649,7 @@ class AccountManager extends Manager
                         const gain = expeNow.msu * pct / 100 / (1 + lfClassNow);
                         const tech = this.safeTech(14218, 1, x.p.id);
                         const cost = tech?.target ? Util.getMSU(tech.target.metal, tech.target.crystal, tech.target.deut, ratio) : 0;
-                        if(gain > 0) val = `Espaço 18 → Melhoramento de Descobridor: nv 1 ≈ +${f(gain)} MSU/dia${cost ? ` (custa ${f(cost)} MSU, paga-se em ${fd(cost / gain + (tech.target.duration || 0) / 864e5)})` : ''}`;
+                        if(gain > 0) val = `🔓 Quando o espaço 18 abrir → Melhoramento de Descobridor nv 1 ≈ +${f(gain)} MSU/dia <i>(ganho do ESPAÇO 18 — não é ganho do edifício da T3)</i>${cost ? ` (custa ${f(cost)} MSU, paga-se em ${fd(cost / gain + (tech.target.duration || 0) / 864e5)})` : ''}`;
                     }
                     // edifícios de apoio da raça do planeta: pesquisa (tempo/custo das investigações LF) e T3 (treino da população T3)
                     const sup = { 1:[11103, 11105], 2:[12103, 12105], 3:[13103, 13105], 4:[14103, 14105] }[x.d.lifeform] || [];
@@ -13545,15 +13669,19 @@ class AccountManager extends Manager
                     {
                         const lv = parseInt(x.d[sup[1]]) || 0;
                         const c = nextCost(sup[1], lv);
-                        const hist = (x.d.lfT3Hist || []).filter(e => Date.now() - e[0] < 14 * 864e5);
-                        let rate = null;
-                        if(hist.length >= 2)
-                        {
-                            const a = hist[0], b = hist[hist.length - 1];
-                            const dd = (b[0] - a[0]) / 864e5;
-                            if(dd >= 0.25) rate = (b[1] - a[1]) / dd;
-                        }
+                        // 2.0.38 · o mesmo ritmo estável da Fila (mediana de troços ≥ 6 h + histerese)
+                        const t3Mem = this.ogl.db.cmdT3RateMem = this.ogl.db.cmdT3RateMem || {};
+                        const rate = CmdCalc.stable(t3Mem, 'r' + (x.d.id || x.d.coords), CmdCalc.t3Rate(x.d.lfT3Hist, Date.now()), Date.now());
                         etaTxt = rate === null ? 'ritmo da T3 ainda por medir (abre outra vez a página de investigação LF daqui a umas horas)' : rate > 0 ? `T3 a subir ≈ ${fn(rate)}/dia → espaço seguinte em ≈ ${fd(Math.max(0, next.need - have) / rate)}` : 'a T3 não está a subir (falta treino ou habitação)';
+                        // valor do nível seguinte: o da Fila (indireto) ou «a medir» — nunca o ganho do espaço 18
+                        try
+                        {
+                            const opt = (this._dkOptsCache = this._dkOptsCache && Date.now() - this._dkOptsCache.at < 5000 ? this._dkOptsCache : { at:Date.now(), v:this.getUpgradeOptions() || [] }).v.find(o => String(o.planetID) == String(x.p.id) && +o.techID == +sup[1]);
+                            if(opt) etaTxt += opt.awaiting || !(opt.days < 1e9) ? ' · valor do nv ' + (lv + 1) + ': <b>a medir</b>' : !isFinite(opt.days) ? ` · nv ${lv + 1}: <b>não compensa</b> (${opt.supportNote.replace(/^não compensa: /, '')})` : ` · nv ${lv + 1}: <b>valor indireto</b> ≈ ${f(opt.gainMSUPerDay)} MSU/dia equiv. · retorno ${fd(opt.days)}`;
+                            else if(x.d.lifeform == 3 && lv >= 9) etaTxt += ` · nv ${lv + 1}: fora do plano (Computação Quântica até ao 9 nos Mechas)`;
+                            else etaTxt += ` · valor do nv ${lv + 1}: <b>a medir</b>`;
+                        }
+                        catch(e) {}
                         extra.push(`🧠 <b>${nm(sup[1])}</b> nv ${lv}: cada nível treina mais T3${c ? ` · nv ${lv + 1} custa ${f(c.msu)} MSU (${fd(c.dur)})` : ''} · ${etaTxt}`);
                     }
                     return { x, next, have, last, val, extra, pct:Math.min(100, have / Math.max(1, next.need) * 100) };
@@ -14079,10 +14207,14 @@ class AccountManager extends Manager
     calcCumul()
     {
         this.cumul = { planet:{}, moon:{} };
+        // 2.0.38 · só os corpos que a conta tem AGORA (depois de mudanças de planeta ficavam entradas antigas
+        // na base de dados e o total da aba Produção não batia com a soma das linhas: 1,56G vs 1,66G)
+        const ownCoords = new Set((this.ogl.account?.planets || []).map(p => String(p.coords)));
 
         Object.values(this.ogl.db.myPlanets).forEach(planet =>
         {
             if(!planet.type || (planet.type != 'planet' && planet.type != 'moon')) return;
+            if(ownCoords.size && !ownCoords.has(String(planet.coords))) return;
 
             this.cumul[planet.type].metal = (this.cumul[planet.type].metal || 0) + (planet.metal || 0);
             this.cumul[planet.type].crystal = (this.cumul[planet.type].crystal || 0) + (planet.crystal || 0);
@@ -21096,6 +21228,32 @@ class TechManager extends Manager
                     }});
 
                     if(total <= 0) icon.classList.add('ogl_ok');
+                    // 2.0.39 · cor do ícone: verde quando os recursos da lista JÁ ESTÃO no planeta/lua ou a caminho
+                    // (transporte/destacamento teu ainda não chegado); amarelo quando já foi enviada uma parte.
+                    try
+                    {
+                        const need = { metal:0, crystal:0, deut:0 };
+                        Object.values(todolist).flatMap(Object.values).forEach(it => { ['metal', 'crystal', 'deut'].forEach(r => { need[r] += Math.max(0, +it?.cost?.[r] || 0); }); });
+                        const body = this.ogl.db.myPlanets[id] || {};
+                        const coords = planet._ogl.coords;
+                        const incoming = { metal:0, crystal:0, deut:0 }, seen = new Set();
+                        Object.values(this.ogl.cache?.movements || {}).flat().forEach(m =>
+                        {
+                            if(!m || seen.has(m.id) || m.isBack || m.from?.anotherPlayer || m.to?.anotherPlayer) return;
+                            if(String(m.to?.coords) != String(coords) || !!m.to?.isMoon != isMoon) return;
+                            if(!['3', '4'].includes(String(m.mission))) return;
+                            seen.add(m.id);
+                            ['metal', 'crystal', 'deut'].forEach(r => { incoming[r] += +m[r] || 0; });
+                        });
+                        const has = r => (+body[r] || 0) + incoming[r];
+                        const needAny = need.metal + need.crystal + need.deut > 0;
+                        const covered = needAny && ['metal', 'crystal', 'deut'].every(r => has(r) >= need[r]);
+                        const sent = incoming.metal + incoming.crystal + incoming.deut > 0;
+                        const fmt = n => Util.formatToUnits(Math.round(n));
+                        if(covered) { icon.classList.add('dk_todoSent'); icon.title = `✅ Recursos da lista todos no planeta ou a caminho (faltava ${fmt(need.metal)} metal · ${fmt(need.crystal)} cristal · ${fmt(need.deut)} deutério) — ver lista`; }
+                        else if(sent) { icon.classList.add('dk_todoPart'); icon.title = `🚚 Já há recursos a caminho, mas ainda falta: ${['metal', 'crystal', 'deut'].map(r => `${fmt(Math.max(0, need[r] - has(r)))} ${r == 'deut' ? 'deutério' : r == 'crystal' ? 'cristal' : 'metal'}`).join(' · ')} — ver lista`; }
+                    }
+                    catch(e) {}
                 }
             });
         });
@@ -25942,9 +26100,9 @@ const CmdLF =
         const P = Object.values(ogl.db.myPlanets || {}).find(x => x && x[122] !== undefined) || {};
         const plasma = parseInt(P[122]) || 0;
         const geo = ogl.db.officers?.geologist ? 0.1 : 0;
-        let pm = 0, pc = 0, pd = 0;
-        (ogl.account.planets || []).forEach(p => { const x = ogl.db.myPlanets[p.id] || {}; pm += +x.prodMetal || 0; pc += +x.prodCrystal || 0; pd += +x.prodDeut || 0; });
-        const day = { m:pm * 24, c:pc * 24, d:pd * 24 }; // produção TOTAL/dia (com bónus) — V.day continua a ser isto (render_msu)
+        // 2.0.38 · produção da fonte única (antes: a produção guardada da última leitura — outro número na Central)
+        const P0 = CmdCalc.production(ogl);
+        const day = { m:P0.metal, c:P0.crystal, d:P0.deut }; // produção TOTAL/dia (com bónus) — V.day continua a ser isto (render_msu)
         // 1.0.18 · a base de produção (sem bónus) vem do prodModel() — o mesmo modelo da
         // Amortização — e não da divisão antiga. A divisão só tirava (1 + investigação LF +
         // plasma + geólogo): omitia edifícios LF, rastejadores, classe e staff, e não subtraía
@@ -27653,7 +27811,7 @@ const CmdCheck =
         const missMSU = miss[0] * w[0] + miss[1] * w[1] + miss[2] * w[2];
         // ganho por dia: produção das minas + média dos últimos 7 dias completos (expedições + ataques + destroços − consumo)
         let prod = 0;
-        P.forEach(p => { if(p.type != 'moon') prod += ((+p.prodMetal || 0) * w[0] + (+p.prodCrystal || 0) * w[1] + (+p.prodDeut || 0) * w[2]) * 24; }); // produção guardada por hora
+        { const P0 = CmdCalc.production(ogl); prod = P0.metal * w[0] + P0.crystal * w[1] + P0.deut * w[2]; } // 2.0.38: fonte única
         let gains = 0, n = 0;
         try
         {
@@ -28417,9 +28575,10 @@ const CmdShare =
         try
         {
             const ratio = ogl.db.options.msu || '3:2:1';
-            const m = (ogl.account.planets || []).filter(p => ogl.db.myPlanets?.[p.id]?.type != 'moon').map(p => ogl._account.prodModel(p.id, p.coords).total);
-            const t = m.reduce((a, x) => ({ metal:a.metal + x.metal, crystal:a.crystal + x.crystal, deut:a.deut + x.deut }), { metal:0, crystal:0, deut:0 });
-            o['Produção MSU/dia'] = Math.round(Util.getMSURaw(t.metal, t.crystal, t.deut, ratio) * 24); // 1.0.18: sem ceil no valor horário
+            const P0 = CmdCalc.production(ogl); // 2.0.38: fonte única
+            const m = P0.planets;
+            const t = { metal:P0.metal / 24, crystal:P0.crystal / 24, deut:P0.deut / 24 };
+            o['Produção MSU/dia'] = Math.round(P0.msu);
             // 1.5.8: produção separada por recurso (por dia)
             o['Produção metal/dia'] = Math.round(t.metal * 24); o['Produção cristal/dia'] = Math.round(t.crystal * 24); o['Produção deutério/dia'] = Math.round(t.deut * 24);
             o['Produção MSU/dia por planeta'] = m.length ? Math.round(o['Produção MSU/dia'] / m.length) : '';
@@ -29898,7 +30057,9 @@ const CmdProd =
         ogl = this.live(ogl);
         const acc = ogl?._account, out = { metal:0, crystal:0, deut:0, base:{ metal:0, crystal:0, deut:0 }, planets:[] };
         if(!acc?.prodModel) return null;
-        (ogl.account?.planets || []).forEach(p =>
+        // 2.0.38 · fonte única: o mesmo cálculo (e o mesmo instante, cache 60 s) das outras vistas da Central
+        try { const P0 = CmdCalc.production(ogl); if(P0.read) { out.metal = P0.metal; out.crystal = P0.crystal; out.deut = P0.deut; out.base = { ...P0.base }; out.planets = P0.planets.map(x => ({ name:x.name, coords:x.coords, metal:x.metal, crystal:x.crystal, deut:x.deut })); } } catch(e) {}
+        if(!out.planets.length) (ogl.account?.planets || []).forEach(p =>
         {
             const db = ogl.db.myPlanets?.[p.id];
             if(!db || db.type == 'moon') return;
@@ -30407,10 +30568,8 @@ const CmdHub =
         // produção (ritmo atual, prodModel — o mesmo que a partilha com a aliança usa)
         try
         {
-            const pls = (ogl.account?.planets || []).filter(p => ogl.db?.myPlanets?.[p.id]?.type != 'moon');
-            let t = { metal:0, crystal:0, deut:0 }, ok = 0;
-            pls.forEach(p => { try { const m = ogl._account.prodModel(p.id, p.coords).total; t.metal += m.metal || 0; t.crystal += m.crystal || 0; t.deut += m.deut || 0; ok++; } catch(e) {} });
-            if(ok) data.prod = { metal:t.metal * 24, crystal:t.crystal * 24, deut:t.deut * 24, msu:Util.getMSURaw(t.metal, t.crystal, t.deut, ratio) * 24, planets:pls.length, read:ok };
+            const P0 = CmdCalc.production(ogl); // 2.0.38: fonte única
+            if(P0.read) data.prod = { metal:P0.metal, crystal:P0.crystal, deut:P0.deut, msu:P0.msu, planets:P0.planets.length, read:P0.read };
         }
         catch(e) {}
         // ganhos: hoje + ontem + média dos dias 2–8 (só contam dias com dados)
@@ -32825,7 +32984,7 @@ const CmdBest =
             .filter(o => CmdGoal.ok(ogl, o)) // 2.0.33: objetivo da evolução
             .sort((a, b) => a.days - b.days);
         const all = best.slice(); best.splice(3);
-        const sig = comp + pid + all.map(o => o.techID + ':' + o.level).join(',');
+        const sig = CmdCalc.badgeSig(comp, pid, all.concat(opts.filter(o => (comp == 'research' || String(o.planetID) == pid) && onPage.has(+o.techID) && !all.includes(o)))); // 2.0.38: o selo muda quando a medição muda (antes só quando mudava o nível)
         // 1.0.21 · na página LF já há selos por defeito (como nas outras páginas),
         // por isso a guarda usa o selo (.dk_bestTag) em todas as páginas.
         if(sig == this.sig && document.querySelector('.dk_bestTag')) return;
@@ -32897,10 +33056,13 @@ const CmdBest =
             }
             if(o && o.centreBlockedUntil > Date.now()) why = `🔒 bloqueado até ${new Date(o.centreBlockedUntil).toLocaleTimeString('pt-PT', { hour:'2-digit', minute:'2-digit' })}`;
             else if(o && o.isLf && !o.isLfResearch && !mecha) why = 'raça filtrada';
+            else if(o && o.t3Value && !o.t3Value.pays) why = 'não compensa'; // 2.0.38: valor indireto (espaço 18) menor do que o custo — não é «a medir»
             const tag = document.createElement('span');
             tag.className = 'dk_bestTag dk_bestOther dk_bestWhy';
             tag.textContent = why;
-            if(why == 'a medir') tag.title = 'O 404 ainda não tem retorno calculado para esta evolução neste planeta (sem leitura suficiente) — por isso não há selo de retorno.';
+            if(why == 'não compensa') tag.title = o.supportNote || 'O que este nível antecipa vale menos do que custa.';
+            else if(o && o.supportNote) tag.title = o.supportNote;
+            if(why == 'a medir' && !(o && o.supportNote)) tag.title = 'O 404 ainda não tem retorno calculado para esta evolução neste planeta (sem leitura suficiente) — por isso não há selo de retorno.';
             li.appendChild(tag);
         });
         // 404 1.0.69 · a barra «recomenda aqui» NÃO recomenda centros de pesquisa LF
