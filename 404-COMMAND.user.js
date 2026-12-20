@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.39
+// @version         2.0.41
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND (aliança 404 · Fleet Not Found, baseado no OGLight 5.4.3, MIT): expedições, amortização em MSU, alvos e espionagem, simulador, comparador da aliança e partilha diária com a folha da aliança
@@ -106,9 +106,8 @@ GM_addStyle(`#planetList .smallplanet{position:relative!important;box-sizing:bor
 #planetList .smallplanet .ogl_sideIconTop>*,#planetList .smallplanet .ogl_sideIconBottom>*,#planetList .smallplanet .ogl_sideIconInfo>*,#planetList .smallplanet .ogl_fleetIcon:before{align-items:center!important;cursor:pointer!important;display:flex!important;font-size:14px!important;white-space:nowrap!important}
  #planetList .smallplanet .ogl_sideIconInfo>*{color:#7dd3fc!important;font-size:10px!important}
 #planetList .smallplanet .ogl_sideIconBottom .ogl_fleetIcon:before{transform:scaleX(-1)!important}
-#planetList .smallplanet .ogl_todoIcon{color:#7dd3fc!important}
-#planetList .smallplanet .ogl_todoIcon.dk_todoSent{color:#4ade80!important}
-#planetList .smallplanet .ogl_todoIcon.dk_todoPart{color:#facc15!important}
+#planetList .smallplanet .ogl_todoIcon{color:#ffffff!important}
+#planetList .smallplanet .ogl_todoIcon.dk_todoSent{color:var(--ogl)!important}
 #planetList .smallplanet .ogl_todoIcon:hover,#planetList .smallplanet .ogl_fleetIcon:hover{color:var(--ogl)!important}
 #planetList .smallplanet .ogl_sideIconTop:empty,#planetList .smallplanet .ogl_sideIconBottom:empty,#planetList .smallplanet .ogl_sideIconInfo:empty{display:none!important}
 #planetList .smallplanet .ogl_fleetIcon:after,#planetList .smallplanet .ogl_todoIcon:after{display:inline-block!important;min-width:12px!important;text-align:left!important;font-family:Verdana,Arial,SunSans-Regular,sans-serif!important;font-size:12px!important;font-weight:700!important}`);
@@ -13550,6 +13549,58 @@ class AccountManager extends Manager
             if(mNote) mNote.style.margin = '-2px 4px 10px';
             // 404 5.4.3.184: os 3 modos ficam logo por baixo dos separadores (antes estavam escondidos lá em baixo)
             { const box = Util.addDom('div', { class:'dk_panel dk_modeBox' }); box.style.padding = '10px 12px'; Util.addDom('h3', { parent:box, child:'🎯 Como ordenar a fila' }).style.margin = '0 0 8px'; box.appendChild(mBar); if(mNote) { mNote.style.margin = '8px 2px 0'; box.appendChild(mNote); } seg.after(box); }
+            // 2.0.41 · 🧱 Fila de 3 por planeta (pedido de 20.12.2026): para cada planeta, as 3 melhores
+            // evoluções calculadas PARA ESSE PLANETA (edifícios, edifícios LF, pesquisas LF; com fila livre ou
+            // ocupada — entram a seguir) vão para a lista de tarefas ≡ do planeta, com os custos, para enviares
+            // os recursos (🚚) e as filas não pararem. Segue o modo de ordenação escolhido em cima. Só completa
+            // até 3: o que já está na lista ≡ conta e nunca é apagado. Nada é construído nem enviado sozinho.
+            {
+                const FQ = 3;
+                const perHq = o => (o.gainMSUPerDay || 0) / Math.max(1, (o.buildDays || 0) * 24);
+                const sortQ = mode == 'fila' ? ((a, b) => perHq(b) - perHq(a) || byPayback(a, b)) : byPayback;
+                const okQ = o => o && o.coords != 'todos' && !(o.techID == 122 || o.techID == 124) && !o.isShip && +o.techID != 217
+                    && !o.awaiting && !(o.centreBlockedUntil > nowQ) && !o.energyShort && o.gainMSUPerDay > 0 && isFinite(o.days)
+                    && (mode != 'fila' || o.days <= 365) && (mode != 'expe' || isExpe(o)) && typeof o.level == 'number' && o.level > 0
+                    && o.cost && (o.cost.metal || 0) + (o.cost.crystal || 0) + (o.cost.deut || 0) > 0;
+                const qCount = pid => { const tl = this.ogl.db.myPlanets?.[pid]?.todolist || {}; return Object.values(tl).reduce((a, v) => a + Object.keys(v || {}).length, 0); };
+                const plan = planets.map(p =>
+                {
+                    const tl = this.ogl.db.myPlanets?.[p.id]?.todolist || {};
+                    const have = qCount(p.id);
+                    const picks = options.filter(o => String(o.planetID) == String(p.id) && okQ(o) && !tl[o.techID]?.[o.level]).sort(sortQ).slice(0, Math.max(0, FQ - have));
+                    return { p, have, picks };
+                });
+                const toAdd = plan.reduce((a, x) => a + x.picks.length, 0);
+                const fp = Util.addDom('div', { class:'dk_panel', parent:root });
+                panel.before(fp);
+                Util.addDom('h3', { parent:fp, child:`🧱 Fila de ${FQ} por planeta` });
+                Util.addDom('div', { class:'dk_note', parent:fp, child:`Põe na lista de tarefas <b>≡</b> de cada planeta as <b>${FQ} melhores evoluções calculadas para esse planeta</b> (edifícios, edifícios e pesquisas de forma de vida), pela ordem escolhida em «Como ordenar a fila». Entram também as de filas ocupadas, para ficarem logo a seguir. O que já tens na lista conta para os ${FQ} e nunca é apagado. Depois envia os recursos pelo 🚚 da lista: o ícone ≡ fica <b style="color:var(--ogl)">laranja</b> quando tudo o que a lista precisa já está no planeta ou a caminho. Nada é construído nem enviado sozinho.` }).style.margin = '-4px 4px 10px';
+                const sumTxt = plan.filter(x => x.picks.length).map(x => `[${x.p.coords}] +${x.picks.length}`).join(' · ');
+                if(sumTxt) Util.addDom('div', { class:'dk_note', parent:fp, child:`Vai juntar: ${sumTxt}` }).style.margin = '0 4px 10px';
+                const btn = Util.addDom('div', { class:'dk_btn', parent:fp, child:toAdd ? `🧱 Criar fila de ${FQ} em todos os planetas (${toAdd} evoluções)` : `✓ Todos os planetas já têm ${FQ} evoluções na lista ≡ (ou não há mais calculadas)`, onclick:() =>
+                {
+                    if(!toAdd) return;
+                    let added = 0;
+                    plan.forEach(({ p, picks }) =>
+                    {
+                        const pl = this.ogl.db.myPlanets?.[p.id];
+                        if(!pl || !picks.length) return;
+                        pl.todolist = pl.todolist || {};
+                        picks.forEach(o =>
+                        {
+                            const lv = o.level;
+                            pl.todolist[o.techID] = pl.todolist[o.techID] || {};
+                            pl.todolist[o.techID][lv] = { id:+o.techID, amount:0, level:lv, cost:{ metal:Math.round(o.cost.metal || 0), crystal:Math.round(o.cost.crystal || 0), deut:Math.round(o.cost.deut || 0) } };
+                            added++;
+                        });
+                    });
+                    try { this.ogl.save?.(); } catch(e) {}
+                    try { this.ogl._tech?.checkTodolist(); } catch(e) {}
+                    try { this.ogl._notification?.addToQueue(`404: ${added} evoluções postas nas listas ≡ dos planetas (até ${FQ} por planeta).`, true); } catch(e) {}
+                    this.openAmort();
+                }});
+                btn.style.cssText = 'margin:0 4px;width:calc(100% - 8px)';
+            }
             const list = modeList.slice(0, limit);
             const counts = {};
             freeList.forEach(o => { const k = typeOf(o)[0]; counts[k] = (counts[k] || 0) + 1; });
@@ -31706,6 +31757,28 @@ const CmdSettingsSync =
         if(!defaults) return;
         try
         {
+            // 2.0.40 · CORRECÇÃO («Passar ao planeta/lua seguinte» desligava-se
+            // sozinho): o instantâneo era fundido em CADA carregamento de página.
+            // Como o merge trata qualquer valor igual ao predefinido como «por
+            // escolher», um visto posto (true = predefinido) era esmagado por um
+            // instantâneo ainda com false (gravado por outro separador ou antes
+            // do save). Agora o restauro só corre quando a base do OGL é nova
+            // (instalação limpa / armazenamento do Tampermonkey apagado); com a
+            // base intacta, ela é a verdade e só se refresca o instantâneo.
+            if(ogl.db.cmdSnapSeen)
+            {
+                this.writeSnap(ogl);
+                setInterval(() => { try { if(JSON.stringify(ogl.db.options) !== this._snapJson) this.writeSnap(ogl); } catch(e) {} }, 60000);
+                if(!ogl._cmdSaveHooked && typeof ogl.save === 'function')
+                {
+                    ogl._cmdSaveHooked = true;
+                    const origSave = ogl.save.bind(ogl);
+                    ogl.save = (...args) => { const r = origSave(...args); try { this.writeSnap(ogl); } catch(e) {} return r; };
+                }
+                return;
+            }
+            ogl.db.cmdSnapSeen = true;
+            try { ogl.save(); } catch(e) {}
             let src = null, saved = this.readSnap(ogl);
             if(saved) src = 'o instantâneo local';
             else { saved = await this.fromBackup(ogl); if(saved) src = 'a cópia de segurança'; }
@@ -32025,6 +32098,15 @@ const CmdVersion =
 {
     LOG:
     [
+        { v:'2.0.41', date:'20/12/2026', changes:
+        [
+            '🧱 Amortização › Fila: botão novo «Criar fila de 3 em todos os planetas» — põe na lista de tarefas ≡ de cada planeta as 3 melhores evoluções calculadas para esse planeta (edifícios, edifícios e pesquisas de forma de vida), para enviares os recursos e as filas não pararem. O que já está na lista conta e nunca é apagado.',
+            '≡ O ícone da lista de tarefas fica branco e passa a laranja só quando TODOS os recursos da lista já estão no planeta ou a caminho.',
+        ] },
+        { v:'2.0.40', date:'20/12/2026', changes:
+        [
+            '🔧 «Passar ao planeta/lua seguinte» já não se desliga sozinho: as definições guardadas só são recuperadas depois de uma instalação limpa, e nunca mais por cima das que tens ativas.',
+        ] },
         { v:'2.0.37', date:'16/12/2026', changes:
         [
             '👁 Espiar a partir dos Alvos em qualquer página: o globo e a lua já não te mandam para o Envio de Frota. Abrem a Galáxia com o painel aberto e o alvo marcado a azul; aí, 1 toque envia as sondas sem sair da página.',
