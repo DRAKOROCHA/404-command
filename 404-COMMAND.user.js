@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.41
+// @version         2.0.43
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND (aliança 404 · Fleet Not Found, baseado no OGLight 5.4.3, MIT): expedições, amortização em MSU, alvos e espionagem, simulador, comparador da aliança e partilha diária com a folha da aliança
@@ -13500,7 +13500,12 @@ class AccountManager extends Manager
             Util.addDom('h3', { parent:panel, child:`⚡ Fila de amortização · filas livres · ${freeList.length}` });
             const limit = this.amortLimit || 60;
             // 404 5.4.3.183: modos da fila — ⚖ retorno (normal) · 🚀 expedições · 🌙 última do dia (cobre a noite)
-            const mode = ['expe', 'fila'].includes(this.amortMode) ? this.amortMode : 'all'; // 5.5.0.042: modo noite retirado · 2.0.25: modo «tempo de fila»
+            const mode = ['expe', 'fila'].includes(this.amortMode) ? this.amortMode : 'all'; // 5.5.0.042
+            // 2.0.43 · tudo segue o 🎯 Evoluir para (qualquer combinação: ⛏ / 🚀 / ⚔): primeiro o que serve o objetivo
+            // escolhido, depois o apoio (habitação, comida, centros, energia), sempre pelo retorno dentro de cada grupo.
+            const goalMask = CmdGoal.mask(this.ogl);
+            const inGoalQ = o => { const c = CmdGoal.cat(o); return (c == 'prod' && !!(goalMask & 1)) || (c == 'exp' && !!(goalMask & 2)) || (c == 'fleet' && !!(goalMask & 4)); };
+            const byGoal = (a, b) => (inGoalQ(b) - inGoalQ(a)) || byPayback(a, b); // 5.5.0.042: modo noite retirado · 2.0.25: modo «tempo de fila»
             const qKey = o => `${(o.techID == 122 || o.techID == 124) ? 'r' : o.planetID}|${(o.techID == 122 || o.techID == 124) ? 'r' : o.isLfResearch ? 'lr' : o.isLf ? 'lb' : o.isShip ? 's' : 'b'}`;
             const isExpe = o => o.isBoost || /expedi|espaço 18|Descobridor/i.test(o.name || '') || [14204, 14205, 14211, 14218].includes(+o.techID);
             let wakeTxt = '08:00'; try { wakeTxt = GM_getValue(`${this.ogl.DBName}_dkwake`) || '08:00'; } catch(e) {}
@@ -13510,8 +13515,8 @@ class AccountManager extends Manager
             let modeList = freeList, modeNote = '';
             if(mode == 'all')
             {
-                modeList = freeList.filter(o => o.gainMSUPerDay > 0).sort(byPayback); // 1.0.24: o modo 'expe' já tinha desempate por ganho; o 'all' não — agora os dois usam byPayback
-                modeNote = '⚖ <b>Tudo, como o OGame Tracker</b>: todas as evoluções da conta (minas, investigações, edifícios e pesquisas de forma de vida, expedições) com fila livre, da que se paga mais depressa para a mais lenta. A 1.ª da lista é a melhor evolução agora.';
+                modeList = freeList.filter(o => o.gainMSUPerDay > 0).sort(byGoal); // 2.0.43: objetivo primeiro · 1.0.24: o modo 'expe' já tinha desempate por ganho; o 'all' não — agora os dois usam byPayback
+                modeNote = `⚖ <b>Tudo, como o OGame Tracker</b>, seguindo o 🎯 <b>${CmdGoal.label(goalMask)}</b>: primeiro as evoluções desse objetivo, depois o apoio (habitação, comida, centros de pesquisa, energia), cada grupo da que se paga mais depressa para a mais lenta. Muda o objetivo em Definições › Geral › 🎯 Evoluir para.`;
             }
             else if(mode == 'expe')
             {
@@ -13557,7 +13562,18 @@ class AccountManager extends Manager
             {
                 const FQ = 3;
                 const perHq = o => (o.gainMSUPerDay || 0) / Math.max(1, (o.buildDays || 0) * 24);
-                const sortQ = mode == 'fila' ? ((a, b) => perHq(b) - perHq(a) || byPayback(a, b)) : byPayback;
+                // 2.0.42 · segue o 🎯 Evoluir para: primeiro o que serve o objetivo escolhido (ex.: só 🚀 Expedições),
+                // e só depois o «apoio» (habitação, comida, centros, energia) se faltar para completar os 3.
+                const gm = goalMask, inGoal = inGoalQ;
+                const baseSort = mode == 'fila' ? ((a, b) => perHq(b) - perHq(a) || byPayback(a, b)) : byPayback;
+                const sortQ = (a, b) => (inGoal(b) - inGoal(a)) || baseSort(a, b);
+                // o que já está na lista ≡ e serve OUTRO objetivo (não o escolhido) sai ao refazer — o apoio fica
+                const offGoal = (pid, id) =>
+                {
+                    const o = allUpgradeOptions.find(x => String(x.planetID) == String(pid) && +x.techID == +id) || { techID:+id, isLfResearch:+id % 1000 >= 200 && +id > 11000, isLf:+id > 11000, name:'' };
+                    const c = CmdGoal.cat(o);
+                    return c != 'apoio' && !inGoal(o);
+                };
                 const okQ = o => o && o.coords != 'todos' && !(o.techID == 122 || o.techID == 124) && !o.isShip && +o.techID != 217
                     && !o.awaiting && !(o.centreBlockedUntil > nowQ) && !o.energyShort && o.gainMSUPerDay > 0 && isFinite(o.days)
                     && (mode != 'fila' || o.days <= 365) && (mode != 'expe' || isExpe(o)) && typeof o.level == 'number' && o.level > 0
@@ -13566,26 +13582,31 @@ class AccountManager extends Manager
                 const plan = planets.map(p =>
                 {
                     const tl = this.ogl.db.myPlanets?.[p.id]?.todolist || {};
-                    const have = qCount(p.id);
+                    const drop = [];
+                    Object.entries(tl).forEach(([id, lvs]) => Object.keys(lvs || {}).forEach(lv => { if(offGoal(p.id, id)) drop.push([id, lv]); }));
+                    const have = qCount(p.id) - drop.length;
                     const picks = options.filter(o => String(o.planetID) == String(p.id) && okQ(o) && !tl[o.techID]?.[o.level]).sort(sortQ).slice(0, Math.max(0, FQ - have));
-                    return { p, have, picks };
+                    return { p, have, picks, drop };
                 });
                 const toAdd = plan.reduce((a, x) => a + x.picks.length, 0);
+                const toDrop = plan.reduce((a, x) => a + x.drop.length, 0);
                 const fp = Util.addDom('div', { class:'dk_panel', parent:root });
                 panel.before(fp);
                 Util.addDom('h3', { parent:fp, child:`🧱 Fila de ${FQ} por planeta` });
                 Util.addDom('div', { class:'dk_note', parent:fp, child:`Põe na lista de tarefas <b>≡</b> de cada planeta as <b>${FQ} melhores evoluções calculadas para esse planeta</b> (edifícios, edifícios e pesquisas de forma de vida), pela ordem escolhida em «Como ordenar a fila». Entram também as de filas ocupadas, para ficarem logo a seguir. O que já tens na lista conta para os ${FQ} e nunca é apagado. Depois envia os recursos pelo 🚚 da lista: o ícone ≡ fica <b style="color:var(--ogl)">laranja</b> quando tudo o que a lista precisa já está no planeta ou a caminho. Nada é construído nem enviado sozinho.` }).style.margin = '-4px 4px 10px';
-                const sumTxt = plan.filter(x => x.picks.length).map(x => `[${x.p.coords}] +${x.picks.length}`).join(' · ');
+                Util.addDom('div', { class:'dk_note', parent:fp, child:`🎯 Objetivo: <b>${CmdGoal.label(gm)}</b> — entra primeiro o que serve este objetivo; o apoio (habitação, comida, centros de pesquisa, energia) só completa os ${FQ} quando falta.${toDrop ? ` Há <b>${toDrop}</b> evoluções nas listas ≡ que servem outro objetivo (ex.: produção): saem ao refazer. Os recursos já enviados ficam no planeta.` : ''}` }).style.margin = '0 4px 10px';
+                const sumTxt = plan.filter(x => x.picks.length || x.drop.length).map(x => `[${x.p.coords}]${x.drop.length ? ` −${x.drop.length}` : ''}${x.picks.length ? ` +${x.picks.length}` : ''}`).join(' · ');
                 if(sumTxt) Util.addDom('div', { class:'dk_note', parent:fp, child:`Vai juntar: ${sumTxt}` }).style.margin = '0 4px 10px';
-                const btn = Util.addDom('div', { class:'dk_btn', parent:fp, child:toAdd ? `🧱 Criar fila de ${FQ} em todos os planetas (${toAdd} evoluções)` : `✓ Todos os planetas já têm ${FQ} evoluções na lista ≡ (ou não há mais calculadas)`, onclick:() =>
+                const btn = Util.addDom('div', { class:'dk_btn', parent:fp, child:(toAdd || toDrop) ? `🧱 ${toDrop ? 'Refazer' : 'Criar'} fila de ${FQ} em todos os planetas para ${CmdGoal.label(gm)} (${toDrop ? `−${toDrop} · ` : ''}+${toAdd})` : `✓ Todos os planetas já têm ${FQ} evoluções na lista ≡ para ${CmdGoal.label(gm)} (ou não há mais calculadas)`, onclick:() =>
                 {
-                    if(!toAdd) return;
+                    if(!toAdd && !toDrop) return;
                     let added = 0;
-                    plan.forEach(({ p, picks }) =>
+                    plan.forEach(({ p, picks, drop }) =>
                     {
                         const pl = this.ogl.db.myPlanets?.[p.id];
-                        if(!pl || !picks.length) return;
+                        if(!pl) return;
                         pl.todolist = pl.todolist || {};
+                        drop.forEach(([id, lv]) => { if(pl.todolist[id]) { delete pl.todolist[id][lv]; if(!Object.keys(pl.todolist[id]).length) delete pl.todolist[id]; } });
                         picks.forEach(o =>
                         {
                             const lv = o.level;
@@ -13596,7 +13617,7 @@ class AccountManager extends Manager
                     });
                     try { this.ogl.save?.(); } catch(e) {}
                     try { this.ogl._tech?.checkTodolist(); } catch(e) {}
-                    try { this.ogl._notification?.addToQueue(`404: ${added} evoluções postas nas listas ≡ dos planetas (até ${FQ} por planeta).`, true); } catch(e) {}
+                    try { this.ogl._notification?.addToQueue(`404: ${toDrop ? `${toDrop} evoluções fora do objetivo tiradas · ` : ''}${added} evoluções postas nas listas ≡ dos planetas (até ${FQ} por planeta, para ${CmdGoal.label(gm)}).`, true); } catch(e) {}
                     this.openAmort();
                 }});
                 btn.style.cssText = 'margin:0 4px;width:calc(100% - 8px)';
@@ -32098,6 +32119,15 @@ const CmdVersion =
 {
     LOG:
     [
+        { v:'2.0.43', date:'20/12/2026', changes:
+        [
+            '🎯 A Fila de amortização (⚖ Tudo) e a Fila de 3 por planeta seguem o que escolheres em «Evoluir para», seja qual for a combinação (⛏ Produção, 🚀 Expedições, ⚔ Frota): primeiro as evoluções desse objetivo, depois o apoio. Sai a regra fixa da 2.0.42 que só abria em «Só expedições».',
+        ] },
+        { v:'2.0.42', date:'20/12/2026', changes:
+        [
+            '🎯 A Fila de 3 por planeta segue o «Evoluir para»: com 🚀 Expedições entram primeiro as evoluções de expedições (sensores, Sexto Sentido, Feixe de Captura, Descobridor…); o apoio só completa os 3 quando falta. O que estava nas listas ≡ e serve outro objetivo (ex.: produção) sai ao refazer.',
+            '🚀 Com o objetivo só em Expedições, a Fila de amortização abre logo em «Só expedições».',
+        ] },
         { v:'2.0.41', date:'20/12/2026', changes:
         [
             '🧱 Amortização › Fila: botão novo «Criar fila de 3 em todos os planetas» — põe na lista de tarefas ≡ de cada planeta as 3 melhores evoluções calculadas para esse planeta (edifícios, edifícios e pesquisas de forma de vida), para enviares os recursos e as filas não pararem. O que já está na lista conta e nunca é apagado.',
