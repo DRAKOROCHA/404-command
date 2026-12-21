@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.47
+// @version         2.0.49
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND (aliança 404 · Fleet Not Found, baseado no OGLight 5.4.3, MIT): expedições, amortização em MSU, alvos e espionagem, simulador, comparador da aliança e partilha diária com a folha da aliança
@@ -7834,7 +7834,14 @@ class TopbarManager extends Manager
             return valueOf(e) >= GOOD_MIN;
         };
         const goodCount = entries.filter(goodOf).length;
-        if(filter.goodOnly) entries = entries.filter(goodOf).sort((x, y) => valueOf(y) - valueOf(x));
+        // 2.0.48 · «a lista ficou muito pequena»: só há bons alvos onde há relatório recente. Por isso o filtro mostra
+        // também os 👁 VALE ESPIAR — sem relatório das últimas 6 h nem sonda a caminho, com muitos pontos de economia
+        // (minas grandes = muitos recursos) e pontos militares não maiores do que os de economia (pouca frota/defesa
+        // para o tamanho). Os 30 maiores em economia, depois dos dourados. Espia-os (🌐) e os bons passam a dourado.
+        const spyOf = e => !goodOf(e) && !pnaOf(e) && !e.pending && !(e.intel && e.intel.ageHours <= 6) && (+e.econ || 0) > 0 && (+e.mil || 0) <= (+e.econ || 0);
+        const spyList = entries.filter(spyOf).sort((x, y) => (+y.econ || 0) - (+x.econ || 0)).slice(0, 30);
+        const spyCount = spyList.length;
+        if(filter.goodOnly) entries = entries.filter(goodOf).sort((x, y) => valueOf(y) - valueOf(x)).concat(spyList);
 
         // 404 1.0.75: o painel garante os seus dados de ataques em vez de esperar por fundos — ao abrir, pede a lista de movimentos ao jogo (CmdAtk.refresh: a mesma leitura que marca as linhas da tabela de espionagem) e redesenha UMA vez se a contagem de atacados mudar. Antes, a loja do CmdAtk dependia de um tick de 30 s embrulhado em cmdBg — que o MODO SEGURO desliga — e o painel abria com a contagem a 0 e sem (N) na pílula. A trava de 60 s (a mesma do refresh) impede ciclos: o redesenho seguinte já não pede outra vez.
         if(state.open && Date.now() - (this._atkKickAt || 0) > 60000)
@@ -7951,7 +7958,7 @@ class TopbarManager extends Manager
             else window.location.href = `https://${window.location.host}/game/index.php?page=ingame&component=galaxy`;
         } });
 
-        addCheck('goodOnly', `🟡 bons alvos (${goodCount})`, 'Só os alvos que valem 100M ou mais por ataque (saque + destroços da frota dele, a 50%), com relatório com menos de 6 h e sem ataque teu depois dele, do maior para o menor. Estão também a dourado na lista. A defesa não os exclui: confirma as perdas no simulador (⚔) ou na 🎯 Fila de raids. Se aparecer 0, espia mais alvos (👁).');
+        addCheck('goodOnly', `🟡 bons alvos (${goodCount})${spyCount ? ` · 👁 ${spyCount}` : ''}`, 'Só os alvos que valem 100M ou mais por ataque (saque + destroços da frota dele, a 50%), com relatório com menos de 6 h e sem ataque teu depois dele, do maior para o menor. Estão também a dourado na lista. A defesa não os exclui: confirma as perdas no simulador (⚔) ou na 🎯 Fila de raids. Por baixo aparecem os 👁 VALE ESPIAR: os 30 com mais pontos de economia, sem relatório recente e com poucos pontos militares para o tamanho — espia-os e os bons passam a dourado.');
         addCheck('hideHit', `⚔ tirar atacados${hitCount ? ` (${hitCount})` : ''}`, 'Esconder os alvos com ataque teu a caminho ou que atacaste na última hora. Desliga o interruptor para voltarem a aparecer.');
 
         // 404 5.4.3.167: ⭐ melhor alvo (sem frota, pouca defesa, relatório recente, sem ataque a caminho) e 👁 re-espiar os 10 maiores
@@ -7980,7 +7987,7 @@ class TopbarManager extends Manager
         // 404 1.0.66: o botão «👁 re-espiar 10» saiu — espiar em lote era envio automático por API.
         if(!document.querySelector('#dk_pendCss')) { const pst = document.createElement('style'); pst.id = 'dk_pendCss'; pst.textContent = '.ogl_inactiveFloat .dk_pend{color:#7dd3fc!important;font-size:11px;white-space:nowrap}.ogl_inactiveFloat .dk_age.dk_pendAge{color:#7dd3fc}'; document.head.appendChild(pst); } // 404 1.0.78: estilo dos pendentes
         if(!document.querySelector('#dk_spiedCss')) { const sst = document.createElement('style'); sst.id = 'dk_spiedCss'; sst.textContent = '.ogl_inactiveFloat .dk_st.dk_srcA{color:#f87171!important;font-size:9px;font-weight:700;letter-spacing:.02em}'; document.head.appendChild(sst); } // 404 1.0.79: marcador «ativo» nas linhas da vista de espiados
-        if(!document.querySelector('#dk_goodCss')) { const gst = document.createElement('style'); gst.id = 'dk_goodCss'; gst.textContent = '.ogl_inactiveFloat .ogl_list>div.dk_good{background:linear-gradient(90deg,rgba(245,197,66,.28),rgba(245,197,66,.08))!important;box-shadow:inset 3px 0 0 #f5c542}.ogl_inactiveFloat .ogl_list>div.dk_good>*{color:#ffe08a}'; document.head.appendChild(gst); } // 2.0.46
+        if(!document.querySelector('#dk_goodCss')) { const gst = document.createElement('style'); gst.id = 'dk_goodCss'; gst.textContent = '.ogl_inactiveFloat .ogl_list>div.dk_spyCand{box-shadow:inset 3px 0 0 rgba(245,197,66,.45);background:rgba(245,197,66,.05)!important}.ogl_inactiveFloat .ogl_list>div.dk_spyCand>span:first-of-type:after{content:" 👁 vale espiar";font-size:10px;color:#f5c542;font-weight:700}.ogl_inactiveFloat .ogl_list>div.dk_good{background:linear-gradient(90deg,rgba(245,197,66,.28),rgba(245,197,66,.08))!important;box-shadow:inset 3px 0 0 #f5c542}.ogl_inactiveFloat .ogl_list>div.dk_good>*{color:#ffe08a}'; document.head.appendChild(gst); } // 2.0.46
         if(!document.querySelector('#dk_bestCss')) { const st = document.createElement('style'); st.id = 'dk_bestCss'; st.textContent = '.ogl_inactiveFloat .ogl_list>div.dk_best{outline:2px solid #fb923c;outline-offset:-2px;background:rgba(251,146,60,.16)!important;box-shadow:0 0 12px rgba(251,146,60,.35)}.ogl_inactiveFloat .dk_bestWhy{margin:4px 6px;padding:6px 8px;border:1px solid rgba(251,146,60,.55);border-radius:8px;background:rgba(251,146,60,.12);color:#fed7aa;font-size:11px;line-height:1.45}'; document.head.appendChild(st); }
 
         if(hunter)
@@ -8134,6 +8141,7 @@ class TopbarManager extends Manager
             const line = Util.addDom('div', { parent:list });
             if(pna) line.classList.add('dk_pnaRow');
             if(goodOf(entry)) line.classList.add('dk_good'); // 2.0.46: bom alvo a dourado
+            else if(filter.goodOnly && spyOf(entry)) line.classList.add('dk_spyCand'); // 2.0.48: vale espiar
             if(this._bestCoords && entry.coords == this._bestCoords) line.classList.add('dk_best'); // 404 1.0.77: a moldura do «melhor alvo» também sobrevive ao redesenho
             Util.addDom('div', { parent:line, class:'dk_num', child:index + 1 });
 
@@ -27424,7 +27432,11 @@ const CmdGains =
     {
         const st = ogl.db.stats || {};
         const a = this.key(d), b = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-        return st[a] || st[b] || null;
+        const base = st[a] || st[b] || null;
+        // 404 2.0.49 · prémios das anomalias SAI (gravados ao carregar em «Aceite»)
+        const an = ogl.db.dkAnom?.[a];
+        if(an && (an.count || 0) > 0) return Object.assign({}, base || {}, { anom:an });
+        return base;
     },
     shipMSU(ogl, id, n)
     {
@@ -27437,7 +27449,7 @@ const CmdGains =
     summarize(ogl, s)
     {
         const w = this.w(ogl);
-        const out = { expe:0, raid:0, debris:0, conso:0, dm:0, art:0, xp:0, expeCount:0, raidCount:0, discCount:0, res:{ metal:0, crystal:0, deut:0 }, ships:{}, occ:{} };
+        const out = { expe:0, raid:0, debris:0, anom:0, anomCount:0, anomLith:0, conso:0, dm:0, art:0, xp:0, expeCount:0, raidCount:0, discCount:0, res:{ metal:0, crystal:0, deut:0 }, ships:{}, occ:{} };
         if(!s) return out;
         const resMSU = g => (g?.metal || 0) * w[0] + (g?.crystal || 0) * w[1] + (g?.deut || 0) * w[2];
         const shipsOf = (g, into) => { let t = 0; Object.entries(g || {}).forEach(([id, v]) => { if(isNaN(id)) return; const n = +v || 0; const val = this.shipMSU(ogl, +id, n) * (+id < 0 ? -1 : 1); t += val; if(into) into[Math.abs(+id)] = (into[Math.abs(+id)] || 0) + (+id < 0 ? -n : n); }); return t; };
@@ -27449,13 +27461,20 @@ const CmdGains =
             out.res.metal += g.metal || 0; out.res.crystal += g.crystal || 0; out.res.deut += g.deut || 0;
             out.dm += +g.dm || 0;
         });
+        if(s.anom)
+        {
+            const g = s.anom.gain || {};
+            out.anom = resMSU(g) + shipsOf(g.ships || {}, null);
+            out.res.metal += g.metal || 0; out.res.crystal += g.crystal || 0; out.res.deut += g.deut || 0;
+            out.anomCount = s.anom.count || 0; out.anomLith = s.anom.lithium || 0;
+        }
         out.conso = (s.conso || 0) * w[2];
         out.expeCount = s.expe?.count || 0; out.raidCount = s.raid?.count || 0; out.discCount = s.discovery?.count || 0;
         const dg = s.discovery?.gain || {};
         out.art = +dg.artefact || 0;
         out.xp = ['lifeform1', 'lifeform2', 'lifeform3', 'lifeform4'].reduce((t, k) => t + (+dg[k] || 0), 0);
         Object.entries(s.expe?.occurence || {}).forEach(([k, v]) => out.occ[k] = (out.occ[k] || 0) + v);
-        out.total = out.expe + out.raid + out.debris - out.conso;
+        out.total = out.expe + out.raid + out.debris + out.anom - out.conso;
         return out;
     },
     range(ogl, period)
@@ -27478,7 +27497,7 @@ const CmdGains =
         const series = days.map(d =>
         {
             const s = this.summarize(ogl, this.dayStats(ogl, d));
-            ['expe', 'raid', 'debris', 'conso', 'dm', 'art', 'xp', 'expeCount', 'raidCount', 'discCount', 'total'].forEach(k => tot[k] += s[k] || 0);
+            ['expe', 'raid', 'debris', 'anom', 'anomCount', 'anomLith', 'conso', 'dm', 'art', 'xp', 'expeCount', 'raidCount', 'discCount', 'total'].forEach(k => tot[k] += s[k] || 0);
             Object.keys(tot.res).forEach(k => tot.res[k] += s.res[k]);
             Object.entries(s.ships).forEach(([id, n]) => tot.ships[id] = (tot.ships[id] || 0) + n);
             Object.entries(s.occ).forEach(([k, v]) => tot.occ[k] = (tot.occ[k] || 0) + v);
@@ -27513,7 +27532,7 @@ const CmdGains =
         .dk_gChart{position:relative;height:105px}
         .dk_gChart svg{width:100%;height:100%;overflow:visible}
         .dk_gTip{position:absolute;pointer-events:none;background:#f5f3ff;color:#431407;font-weight:800;padding:3px 8px;border-radius:8px;font-size:12px;transform:translate(-50%,-130%);white-space:nowrap;box-shadow:0 4px 12px rgba(0,0,0,.4)}
-        .dk_gRow{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px}
+        .dk_gRow{display:grid;grid-template-columns:repeat(auto-fit,minmax(118px,1fr));gap:7px}
         .dk_gKpi{display:flex;gap:8px;align-items:center;padding:8px 9px!important}
         .dk_gKpi .ic{flex:none;width:30px;height:30px;border-radius:10px;display:grid;place-items:center;font-size:15px;background:rgba(249,115,22,.22)}
         .dk_gKpi.green .ic{background:rgba(52,211,153,.18)}.dk_gKpi.red .ic{background:rgba(248,113,113,.16)}.dk_gKpi.gold .ic{background:rgba(251,146,60,.16)}
@@ -27546,6 +27565,7 @@ const CmdGains =
             ${row('🛰', `Expedições (${a.expeCount})`, a.expe, b.expe)}
             ${row('📦', 'Média por expedição', a.expeCount ? a.expe / a.expeCount : 0, b.expeCount ? b.expe / b.expeCount : 0)}
             ${row('⚔', `Ataques + destroços (${a.raidCount})`, a.raid + a.debris, b.raid + b.debris)}
+            ${(a.anomCount || b.anomCount) ? row('🔭', `Anomalias SAI (${a.anomCount})`, a.anom, b.anom) : ''}
             ${row('⛽', 'Consumo', a.conso, b.conso, true)}
         </div></div>`;
     },
@@ -27627,9 +27647,9 @@ const CmdGains =
         const w = this.w(ogl);
         const per = k => series.map(x => k == 'metal' ? x.s.res.metal * w[0] : k == 'crystal' ? x.s.res.crystal * w[1] : k == 'deut' ? x.s.res.deut * w[2] : k == 'dm' ? x.s.dm : k == 'art' ? x.s.art : this.shipMSU(ogl, +k, x.s.ships[k] || 0));
         const items = [
-            { k:'metal', ic:'⛏', n:'Metal', sub:'expedições + ataques + destroços', v:tot.res.metal, msu:tot.res.metal * w[0], c:'#a5b4fc' },
-            { k:'crystal', ic:'💎', n:'Cristal', sub:'expedições + ataques + destroços', v:tot.res.crystal, msu:tot.res.crystal * w[1], c:'#38bdf8' },
-            { k:'deut', ic:'💧', n:'Deutério', sub:'expedições + ataques + destroços', v:tot.res.deut, msu:tot.res.deut * w[2], c:'#2dd4bf' },
+            { k:'metal', ic:'⛏', n:'Metal', sub:'expedições + ataques + destroços + anomalias', v:tot.res.metal, msu:tot.res.metal * w[0], c:'#a5b4fc' },
+            { k:'crystal', ic:'💎', n:'Cristal', sub:'expedições + ataques + destroços + anomalias', v:tot.res.crystal, msu:tot.res.crystal * w[1], c:'#38bdf8' },
+            { k:'deut', ic:'💧', n:'Deutério', sub:'expedições + ataques + destroços + anomalias', v:tot.res.deut, msu:tot.res.deut * w[2], c:'#2dd4bf' },
             ...Object.entries(tot.ships).filter(([, n]) => n > 0).map(([id, n]) => ({ k:id, ic:'🚀', n:(typeof CmdSim != 'undefined' ? CmdSim.name(ogl, id) : id), sub:`${Util.formatNumber(n)} encontradas`, v:n, msu:this.shipMSU(ogl, +id, n), c:'#c084fc' })).sort((a, b) => b.msu - a.msu).slice(0, 3),
         ].sort((a, b) => b.msu - a.msu);
         const allMSU = items.reduce((t, x) => t + Math.max(0, x.msu), 0) || 1;
@@ -27652,6 +27672,7 @@ const CmdGains =
             <div class="dk_gRow">
                 <div class="dk_gCard dk_gKpi"><div class="ic">🛰</div><div><small>Expedições</small><b>${f(tot.expe)}</b><em> · ${Util.formatNumber(tot.expeCount)} (${tot.expeCount ? f(tot.expe / tot.expeCount) : '–'}/exp.)</em></div></div>
                 <div class="dk_gCard dk_gKpi green"><div class="ic">⚔</div><div><small>Ataques + destr.</small><b>+${f(tot.raid + tot.debris)}</b><em> · ${Util.formatNumber(tot.raidCount)} ataques</em></div></div>
+                ${tot.anomCount ? `<div class="dk_gCard dk_gKpi green"><div class="ic">🔭</div><div><small>Anomalias SAI</small><b>+${f(tot.anom)}</b><em> · ${Util.formatNumber(tot.anomCount)} recolhas · −${f(tot.anomLith)} lítio</em></div></div>` : ''}
                 <div class="dk_gCard dk_gKpi red"><div class="ic">⛽</div><div><small>Consumo</small><b>−${f(tot.conso)}</b><em> MSU</em></div></div>
                 <div class="dk_gCard dk_gKpi gold"><div class="ic">✨</div><div><small>MN · art. · XP</small><b>${f(tot.dm)}</b><em> · ${Util.formatNumber(tot.art)} art. · ${f(tot.xp)} XP</em></div></div>
             </div>
@@ -32145,6 +32166,14 @@ const CmdVersion =
 {
     LOG:
     [
+        { v:'2.0.49', date:'21/12/2026', changes:
+        [
+            '🔭 Ganhos › os prémios das anomalias do SAI passam a contar: quando carregas em «Recolher recompensas» → «Aceite», o 404 lê a janela do jogo (metal, cristal, deutério, naves e o lítio gasto) e guarda-o no dia. Aparece um cartão «🔭 Anomalias SAI» nos Ganhos, uma linha na comparação com o período anterior, e entra no total e nos «Maiores ganhos». Só conta a partir desta versão — os prémios já recolhidos antes não ficam lá.',
+        ] },
+        { v:'2.0.48', date:'21/12/2026', changes:
+        [
+            '👁 Alvos › «bons alvos»: além dos dourados, mostra os 30 que VALE ESPIAR — mais pontos de economia, sem relatório recente e com poucos pontos militares para o tamanho. Espia-os e os bons passam a dourado.',
+        ] },
         { v:'2.0.47', date:'21/12/2026', changes:
         [
             '🟡 Bons alvos = valem 100M ou mais por ataque: saque + destroços da frota do alvo (o servidor põe 50% da frota em destroços, com deutério; a defesa não dá destroços). A defesa já não exclui um alvo — as perdas vêem-se no simulador.',
@@ -34134,12 +34163,71 @@ const CmdOrion =
         }
         catch(e) { return ''; }
     },
+    // 404 2.0.49 · grava o prémio da anomalia quando o jogador confirma «Recolher recompensas» → «Aceite»
+    // (só lê a janela do jogo; nada é clicado pelo script). Fica em ogl.db.dkAnom[dia] e entra nos Ganhos.
+    hookClaim(ogl)
+    {
+        if(this._claimHooked) return;
+        this._claimHooked = true;
+        document.addEventListener('click', e =>
+        {
+            try
+            {
+                const t = e.target.closest('a, button, .btn_blue, [role=button], span');
+                if(!t || !/^Aceite$/i.test((t.textContent || '').trim())) return;
+                const dlgs = [t.closest('.ui-dialog, [role=dialog]'), ...document.querySelectorAll('.ui-dialog, [role=dialog]')].filter(Boolean);
+                const dlg = dlgs.find(d => /Recolher recompensas/i.test(d.innerText || '') && /Recebes/i.test(d.innerText || ''));
+                if(dlg) this.recordClaim(ogl, dlg.innerText || '');
+            }
+            catch(err) { console.warn('404 Orion recolha', err); }
+        }, true);
+    },
+    recordClaim(ogl, raw)
+    {
+        const txt = String(raw).replace(/\s+/g, ' ');
+        const num = v => parseInt(String(v).replace(/\D/g, ''), 10) || 0;
+        const m = txt.match(/Recebes:?\s*(.*?)(?:Entregue a|Custo total|$)/i);
+        if(!m) return;
+        const gain = { metal:0, crystal:0, deut:0, ships:{} };
+        const shipIds = [202, 203, 204, 205, 206, 207, 208, 209, 210, 211, 212, 213, 214, 215, 217, 218, 219];
+        const norm = x => String(x).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9]/g, '');
+        const shipByName = {};
+        shipIds.forEach(id => { try { shipByName[norm(CmdSim.name(ogl, id))] = id; } catch(e) {} });
+        [...m[1].matchAll(/([^\d]+?)\s+([\d.\s]*\d)(?=\s|$)/g)].forEach(([, name, v]) =>
+        {
+            const n = num(v), k = norm(name);
+            if(!n) return;
+            if(k == 'metal') gain.metal += n;
+            else if(k == 'cristal') gain.crystal += n;
+            else if(k == 'deuterio') gain.deut += n;
+            else if(shipByName[k]) gain.ships[shipByName[k]] = (gain.ships[shipByName[k]] || 0) + n;
+        });
+        const lith = num((txt.match(/Custo total:?\s*([\d.]+)/i) || [])[1] || 0);
+        if(!gain.metal && !gain.crystal && !gain.deut && !Object.keys(gain.ships).length) return;
+        // sem contar duas vezes o mesmo clique (duplo clique / o evento a chegar duas vezes)
+        const sig = `${gain.metal}|${gain.crystal}|${gain.deut}|${JSON.stringify(gain.ships)}|${lith}`;
+        const now = Date.now();
+        if(this._lastClaim && this._lastClaim.sig == sig && now - this._lastClaim.t < 20000) return;
+        this._lastClaim = { sig, t:now };
+        const db = ogl.db.dkAnom = ogl.db.dkAnom || {};
+        const day = CmdGains.key(new Date());
+        const d = db[day] = db[day] || { count:0, lithium:0, gain:{ metal:0, crystal:0, deut:0, ships:{} }, log:[] };
+        d.count++; d.lithium += lith;
+        d.gain.metal += gain.metal; d.gain.crystal += gain.crystal; d.gain.deut += gain.deut;
+        Object.entries(gain.ships).forEach(([id, n]) => d.gain.ships[id] = (d.gain.ships[id] || 0) + n);
+        d.log.push({ t:now, ...gain, lithium:lith });
+        // guarda só os últimos 60 dias
+        Object.keys(db).forEach(k => { const x = new Date(k + 'T12:00:00'); if(!isNaN(x) && now - x > 60 * 864e5) delete db[k]; });
+        try { ogl.save(); } catch(e) {}
+        try { fadeBox(`🔭 Prémio de anomalia registado nos Ganhos (+${CmdGains.fmt(CmdGains.summarize(ogl, { anom:{ count:1, gain } }).anom)} MSU)`); } catch(e) {}
+    },
     start(ogl)
     {
         if(!ogl) return;
         if(this.page() == 'fleetdispatch') { setTimeout(() => this.fillDispatch(ogl), 1200); setTimeout(() => this.fillDispatch(ogl), 4000); return; } // 404 1.0.43 · segunda tentativa: o formulário do envio carrega de forma assíncrona e a primeira pode chegar cedo demais
         if(this.page() == 'facilities') { setTimeout(() => { try { this.readFacilities(ogl); } catch(e) {} }, 1500); setTimeout(() => { try { this.readFacilities(ogl); } catch(e) {} }, 5000); return; }
         if(this.page() != 'orion') return;
+        try { this.hookClaim(ogl); } catch(e) { console.warn('404 Orion recolha', e); }
         // 404 1.0.59 · o mesmo varrimento trata do detalhe inline dos
         // edifícios do Centro de Controlo (botões de planeamento — ver
         // TechManager.checkInlineOrionDetail)
