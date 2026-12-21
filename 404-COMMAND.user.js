@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.43
+// @version         2.0.47
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND (aliança 404 · Fleet Not Found, baseado no OGLight 5.4.3, MIT): expedições, amortização em MSU, alvos e espionagem, simulador, comparador da aliança e partilha diária com a folha da aliança
@@ -938,6 +938,8 @@ html body #menuTable li a.menubutton{background:linear-gradient(90deg,rgba(194,6
 html body #menuTable li a.menubutton:hover{border-color:rgba(253,186,116,.5)!important;filter:brightness(1.18)}
 html body #menuTable li a.menubutton.selected{background:linear-gradient(90deg,rgba(234,88,12,.85),rgba(154,52,18,.6))!important;border-color:rgba(253,186,116,.6)!important;box-shadow:0 0 10px rgba(249,115,22,.45)}
 html body #menuTable li a.menubutton .textlabel{color:#ffedd5!important;text-shadow:0 1px 2px rgba(0,0,0,.6)}
+html body #menuTable li a.menubutton[href*="component=orion"]{background:linear-gradient(90deg,#b8860b,#f5c542 55%,#8a6408)!important;border-color:#ffe08a!important;box-shadow:0 0 8px rgba(245,197,66,.55)!important}
+html body #menuTable li a.menubutton[href*="component=orion"] .textlabel{color:#1a1200!important;font-weight:800!important;text-shadow:0 1px 0 rgba(255,240,180,.6)!important}
 html body #menuTable li .menu_icon{border-radius:7px;background:rgba(154,52,18,.3)}
 html body #resources{background:linear-gradient(180deg,rgba(15,23,42,.85),rgba(11,18,32,.85))!important;border:1px solid var(--dk-line)!important;border-radius:12px!important}
 html body #bar{background:linear-gradient(90deg,rgba(11,18,32,.92),rgba(15,23,42,.92))!important;border-bottom:1px solid var(--dk-line)!important}
@@ -7816,6 +7818,23 @@ class TopbarManager extends Manager
             entries = filter.hideHit ? allSpied.filter(e => !isHit(e)) : allSpied;
         }
         if(filter.sortRev) entries.reverse();
+        // 2.0.47 · 🟡 BONS ALVOS (objetivo do Ricardo, 21.12.2026: tirar SEMPRE 100M por ataque, em recursos e/ou destroços):
+        // valor do alvo = saque + destroços da frota dele (servidor: 50% da frota vai para destroços, deutério incluído;
+        // a defesa não dá destroços). Bom alvo = valor ≥ 100M, relatório com menos de 6 h, sem ataque teu depois dele nem
+        // a caminho, fora de PNA e com frota/defesa visíveis. A defesa NÃO exclui: a tua frota esmaga defesas grandes e quem
+        // decide as perdas é o simulador (🎯 Fila de raids / ⚔). A regra antiga da 2.0.46 (frota + defesa ≤ saque) deixava
+        // de fora TODOS os alvos de 100M+ que havia (todos tinham defesa de 1,4G a 9,8G).
+        const GOOD_MIN = 100e6;
+        const valueOf = e => { const i = e.intel || {}; return (i.carry || i.loot || 0) + 0.5 * Math.max(0, +i.fleet || 0); };
+        const goodOf = e =>
+        {
+            const i = e.intel;
+            if(!i || pnaOf(e) || i.flying || !(i.ageHours <= 6) || i.hiddenFleet || i.hiddenDef) return false;
+            if(i.lastHit && i.lastHit > (i.time || 0)) return false;
+            return valueOf(e) >= GOOD_MIN;
+        };
+        const goodCount = entries.filter(goodOf).length;
+        if(filter.goodOnly) entries = entries.filter(goodOf).sort((x, y) => valueOf(y) - valueOf(x));
 
         // 404 1.0.75: o painel garante os seus dados de ataques em vez de esperar por fundos — ao abrir, pede a lista de movimentos ao jogo (CmdAtk.refresh: a mesma leitura que marca as linhas da tabela de espionagem) e redesenha UMA vez se a contagem de atacados mudar. Antes, a loja do CmdAtk dependia de um tick de 30 s embrulhado em cmdBg — que o MODO SEGURO desliga — e o painel abria com a contagem a 0 e sem (N) na pílula. A trava de 60 s (a mesma do refresh) impede ciclos: o redesenho seguinte já não pede outra vez.
         if(state.open && Date.now() - (this._atkKickAt || 0) > 60000)
@@ -7932,6 +7951,7 @@ class TopbarManager extends Manager
             else window.location.href = `https://${window.location.host}/game/index.php?page=ingame&component=galaxy`;
         } });
 
+        addCheck('goodOnly', `🟡 bons alvos (${goodCount})`, 'Só os alvos que valem 100M ou mais por ataque (saque + destroços da frota dele, a 50%), com relatório com menos de 6 h e sem ataque teu depois dele, do maior para o menor. Estão também a dourado na lista. A defesa não os exclui: confirma as perdas no simulador (⚔) ou na 🎯 Fila de raids. Se aparecer 0, espia mais alvos (👁).');
         addCheck('hideHit', `⚔ tirar atacados${hitCount ? ` (${hitCount})` : ''}`, 'Esconder os alvos com ataque teu a caminho ou que atacaste na última hora. Desliga o interruptor para voltarem a aparecer.');
 
         // 404 5.4.3.167: ⭐ melhor alvo (sem frota, pouca defesa, relatório recente, sem ataque a caminho) e 👁 re-espiar os 10 maiores
@@ -7960,6 +7980,7 @@ class TopbarManager extends Manager
         // 404 1.0.66: o botão «👁 re-espiar 10» saiu — espiar em lote era envio automático por API.
         if(!document.querySelector('#dk_pendCss')) { const pst = document.createElement('style'); pst.id = 'dk_pendCss'; pst.textContent = '.ogl_inactiveFloat .dk_pend{color:#7dd3fc!important;font-size:11px;white-space:nowrap}.ogl_inactiveFloat .dk_age.dk_pendAge{color:#7dd3fc}'; document.head.appendChild(pst); } // 404 1.0.78: estilo dos pendentes
         if(!document.querySelector('#dk_spiedCss')) { const sst = document.createElement('style'); sst.id = 'dk_spiedCss'; sst.textContent = '.ogl_inactiveFloat .dk_st.dk_srcA{color:#f87171!important;font-size:9px;font-weight:700;letter-spacing:.02em}'; document.head.appendChild(sst); } // 404 1.0.79: marcador «ativo» nas linhas da vista de espiados
+        if(!document.querySelector('#dk_goodCss')) { const gst = document.createElement('style'); gst.id = 'dk_goodCss'; gst.textContent = '.ogl_inactiveFloat .ogl_list>div.dk_good{background:linear-gradient(90deg,rgba(245,197,66,.28),rgba(245,197,66,.08))!important;box-shadow:inset 3px 0 0 #f5c542}.ogl_inactiveFloat .ogl_list>div.dk_good>*{color:#ffe08a}'; document.head.appendChild(gst); } // 2.0.46
         if(!document.querySelector('#dk_bestCss')) { const st = document.createElement('style'); st.id = 'dk_bestCss'; st.textContent = '.ogl_inactiveFloat .ogl_list>div.dk_best{outline:2px solid #fb923c;outline-offset:-2px;background:rgba(251,146,60,.16)!important;box-shadow:0 0 12px rgba(251,146,60,.35)}.ogl_inactiveFloat .dk_bestWhy{margin:4px 6px;padding:6px 8px;border:1px solid rgba(251,146,60,.55);border-radius:8px;background:rgba(251,146,60,.12);color:#fed7aa;font-size:11px;line-height:1.45}'; document.head.appendChild(st); }
 
         if(hunter)
@@ -8112,6 +8133,7 @@ class TopbarManager extends Manager
 
             const line = Util.addDom('div', { parent:list });
             if(pna) line.classList.add('dk_pnaRow');
+            if(goodOf(entry)) line.classList.add('dk_good'); // 2.0.46: bom alvo a dourado
             if(this._bestCoords && entry.coords == this._bestCoords) line.classList.add('dk_best'); // 404 1.0.77: a moldura do «melhor alvo» também sobrevive ao redesenho
             Util.addDom('div', { parent:line, class:'dk_num', child:index + 1 });
 
@@ -13593,7 +13615,7 @@ class AccountManager extends Manager
                 const fp = Util.addDom('div', { class:'dk_panel', parent:root });
                 panel.before(fp);
                 Util.addDom('h3', { parent:fp, child:`🧱 Fila de ${FQ} por planeta` });
-                Util.addDom('div', { class:'dk_note', parent:fp, child:`Põe na lista de tarefas <b>≡</b> de cada planeta as <b>${FQ} melhores evoluções calculadas para esse planeta</b> (edifícios, edifícios e pesquisas de forma de vida), pela ordem escolhida em «Como ordenar a fila». Entram também as de filas ocupadas, para ficarem logo a seguir. O que já tens na lista conta para os ${FQ} e nunca é apagado. Depois envia os recursos pelo 🚚 da lista: o ícone ≡ fica <b style="color:var(--ogl)">laranja</b> quando tudo o que a lista precisa já está no planeta ou a caminho. Nada é construído nem enviado sozinho.` }).style.margin = '-4px 4px 10px';
+                Util.addDom('div', { class:'dk_note', parent:fp, child:`Põe na lista de tarefas <b>≡</b> de cada planeta as <b>${FQ} melhores evoluções calculadas para esse planeta</b> (edifícios, edifícios e pesquisas de forma de vida), pelo 🎯 Evoluir para e pela ordem escolhida em «Como ordenar a fila». Entram também as de filas ocupadas, para ficarem logo a seguir. O que já tens na lista e serve o objetivo conta para os ${FQ} e fica; o que serve outro objetivo sai. Depois envia os recursos pelo 🚚 da lista: o ícone ≡ fica <b style="color:var(--ogl)">laranja</b> quando tudo o que a lista precisa já está no planeta ou a caminho. Nada é construído nem enviado sozinho.` }).style.margin = '-4px 4px 10px';
                 Util.addDom('div', { class:'dk_note', parent:fp, child:`🎯 Objetivo: <b>${CmdGoal.label(gm)}</b> — entra primeiro o que serve este objetivo; o apoio (habitação, comida, centros de pesquisa, energia) só completa os ${FQ} quando falta.${toDrop ? ` Há <b>${toDrop}</b> evoluções nas listas ≡ que servem outro objetivo (ex.: produção): saem ao refazer. Os recursos já enviados ficam no planeta.` : ''}` }).style.margin = '0 4px 10px';
                 const sumTxt = plan.filter(x => x.picks.length || x.drop.length).map(x => `[${x.p.coords}]${x.drop.length ? ` −${x.drop.length}` : ''}${x.picks.length ? ` +${x.picks.length}` : ''}`).join(' · ');
                 if(sumTxt) Util.addDom('div', { class:'dk_note', parent:fp, child:`Vai juntar: ${sumTxt}` }).style.margin = '0 4px 10px';
@@ -25564,6 +25586,7 @@ const CmdSim =
         this.syncIntel(ogl);
         const st = saved ? { ...saved.spec.opts } : (this.state = this.state || { countDebris:true, defBonus:'report', speedPct:100 });
         st.raidTop = st.raidTop || 15;
+        if(st.minNet === undefined) st.minNet = 100e6; // 2.0.47: mínimo por ataque (objetivo: 100M)
         const opts = { raidTop:st.raidTop, defBonus:st.defBonus, speedPct:st.speedPct, countDebris:st.countDebris };
         const f = n => Util.formatToUnits(Math.round(n || 0));
         const fn = n => Util.formatNumber(Math.round(n || 0));
@@ -25577,12 +25600,13 @@ const CmdSim =
             .filter(r => { try { return !CmdAtk.has(ogl, r.coords); } catch(e) { return true; } }); // 404 5.4.3.141: sem alvos já atacados
         const blind = all.filter(r => r.v.hiddenFleet || r.v.hiddenDef).length;
         const sentN = all.filter(r => q.sent[r.key]).length;
-        const cand = all.filter(r => !r.v.hiddenFleet && !r.v.hiddenDef && !q.sent[r.key] && (!saved || saved.spec.cand.includes(r.key))).sort((a, b) => b.L.lootMSU - a.L.lootMSU).slice(0, st.raidTop);
+        const cand = all.filter(r => !r.v.hiddenFleet && !r.v.hiddenDef && !q.sent[r.key] && (!saved || saved.spec.cand.includes(r.key))).sort((a, b) => (b.L.lootMSU + 0.5 * (b.v.fleet || 0)) - (a.L.lootMSU + 0.5 * (a.v.fleet || 0))).slice(0, st.raidTop); // 2.0.47: os maiores em saque + destroços (antes só saque: um alvo com 250M de destroços e 120M de saque ficava atrás)
 
         const box = Util.addDom('div', { class:'dk_sim', style:'max-width:980px;font-size:13.5px;color:#e2e8f0' });
         box.innerHTML = `<h2>🎯 Fila de raids · lucro por hora</h2>
             <div class="dk_simNote">Para cada um dos alvos com mais saque (relatórios das últimas 48 h), o simulador procura a melhor frota em todos os teus planetas e luas e ordena pelo lucro por hora de viagem. "🚀 Preencher" só preenche o envio de frota: o envio é sempre feito por ti. Alvos em <b>PNA</b> (🤝) ficam sempre de fora desta fila.</div>
             <div class="dk_simBtns"><label style="color:#cbd5e1">Analisar os <select class="dk_rqTop">${[10, 15, 25, 40].map(v => `<option ${v == st.raidTop ? 'selected' : ''}>${v}</option>`).join('')}</select> maiores</label>
+            <label style="color:#cbd5e1">Mínimo por ataque <select class="dk_rqMin">${[0, 50e6, 100e6, 200e6, 500e6].map(v => `<option value="${v}" ${v == st.minNet ? 'selected' : ''}>${v ? Util.formatToUnits(v) : 'sem mínimo'}</option>`).join('')}</select></label>
             <label style="color:#cbd5e1">Velocidade <select class="dk_rqSpeed">${[100, 90, 80, 70, 60, 50, 40, 30, 20, 10].map(v => `<option ${st.speedPct == v ? 'selected' : ''}>${v}</option>`).join('')}</select>%</label>
             <span class="ogl_button dk_rqStop" style="display:none">⏹ Parar</span>
             ${sentN ? `<span class="ogl_button dk_rqReset" title="Volta a mostrar os alvos que marcaste como enviados">↺ Mostrar os ${sentN} já enviados</span>` : ''}</div>
@@ -25591,6 +25615,7 @@ const CmdSim =
         if(!saved) ogl._popup.open(box);
         const out = box.querySelector('.dk_rqOut');
         box.querySelector('.dk_rqTop').onchange = e => { st.raidTop = parseInt(e.target.value); this.state = { ...(this.state || {}), ...st }; this.raidQueue(ogl); };
+        box.querySelector('.dk_rqMin').onchange = e => { st.minNet = +e.target.value; this.state = { ...(this.state || {}), ...st }; this.raidQueue(ogl); };
         box.querySelector('.dk_rqSpeed').onchange = e => { st.speedPct = parseInt(e.target.value); this.state = { ...(this.state || {}), ...st }; this.raidQueue(ogl); };
         const reset = box.querySelector('.dk_rqReset');
         if(reset) reset.onclick = () => { q.sent = {}; this.saveQ(ogl, q); this.raidQueue(ogl); };
@@ -25607,7 +25632,7 @@ const CmdSim =
         try {
         const prog = (p, txt) => { CmdSimBg.progress(job, p, txt); const b = out.querySelector('.dk_simBar i'); if(b) b.style.width = `${Math.round(Math.min(1, p) * 100)}%`; const pr = out.querySelector('.dk_simProg'); if(pr) pr.textContent = txt; };
         this.raidCache = this.raidCache || {};
-        const res = [], lose = [];
+        const res = [], lose = [], small = [];
         for(let i = 0; i < cand.length && !stopped; i++)
         {
             const r = cand[i];
@@ -25622,7 +25647,7 @@ const CmdSim =
                 job.memo = {}; // deste alvo só é preciso guardar o melhor
             }
             job.spec.best[ck] = best;
-            if(best && best.e.net > 0) res.push({ r, ...best }); else lose.push(r);
+            if(best && best.e.net >= Math.max(1, st.minNet || 0)) res.push({ r, ...best }); else if(best && best.e.net > 0) small.push({ r, net:best.e.net }); else lose.push(r); // 2.0.47: abaixo do mínimo por ataque fica de fora
         }
         stop.style.display = 'none';
         res.sort((a, b) => b.ph - a.ph);
@@ -25640,8 +25665,9 @@ const CmdSim =
                 <td style="color:#4ade80;font-weight:800">+${f(x.e.net)}</td><td><b>${f(x.ph)}</b>/h</td><td>${Math.floor(t / 3600)}h ${String(Math.floor(t % 3600 / 60)).padStart(2, '0')}m</td>
                 <td><a class="ogl_button dk_rqGo" href="${url}" data-i="${i}">🚀 Preencher</a> <span class="ogl_button dk_rqSim" data-i="${i}" title="Abrir no simulador">⚔</span> <span class="ogl_button dk_rqDone" data-i="${i}" title="Já enviei: tirar da fila">✔</span></td></tr>`;
         }).join('');
-        out.innerHTML = (res.length ? `<table class="dk_simTable dk_rqTable"><tr><th>Alvo</th><th>Há</th><th>Origem</th><th>Frota</th><th>Lucro</th><th>Lucro/h</th><th>Viagem</th><th></th></tr>${rows}</table>` : '<p>Nenhum destes alvos dá lucro com as tuas frotas.</p>')
+        out.innerHTML = (res.length ? `<table class="dk_simTable dk_rqTable"><tr><th>Alvo</th><th>Há</th><th>Origem</th><th>Frota</th><th>Lucro</th><th>Lucro/h</th><th>Viagem</th><th></th></tr>${rows}</table>` : (small.length ? `<p>Nenhum destes alvos chega a ${f(st.minNet)} de lucro por ataque. Espia mais alvos ou baixa o mínimo.</p>` : '<p>Nenhum destes alvos dá lucro com as tuas frotas.</p>'))
             + (lose.length ? `<div class="dk_simNote">Sem frota que ganhe com lucro: ${lose.map(r => `[${r.coords}]`).join(' ')}</div>` : '')
+            + (small.length ? `<div class="dk_simNote">Abaixo do mínimo de ${f(st.minNet)} por ataque: ${small.map(x => `[${x.r.coords}] +${f(x.net)}`).join(' · ')}</div>` : '')
             + (stopped ? '<div class="dk_simNote">Análise parada a meio: só aparecem os alvos já vistos.</div>' : '')
             + this.footNote(res[0]?.ctx || { ratio:ogl.db.options?.msu || '3:2:1', countDebris:st.countDebris, techsKnown:true });
         const mark = i => { const x = res[i]; q.sent[x.r.key] = { at:Date.now(), origin:x.p.id, net:Math.round(x.e.net) }; this.saveQ(ogl, q); };
@@ -32119,6 +32145,23 @@ const CmdVersion =
 {
     LOG:
     [
+        { v:'2.0.47', date:'21/12/2026', changes:
+        [
+            '🟡 Bons alvos = valem 100M ou mais por ataque: saque + destroços da frota do alvo (o servidor põe 50% da frota em destroços, com deutério; a defesa não dá destroços). A defesa já não exclui um alvo — as perdas vêem-se no simulador.',
+            '🎯 Fila de raids: escolhe os alvos pelo saque + destroços (antes só pelo saque) e tem «Mínimo por ataque» (100M por defeito); os que dão menos aparecem numa nota à parte.',
+        ] },
+        { v:'2.0.46', date:'21/12/2026', changes:
+        [
+            '🟡 Alvos: os bons alvos ficam a dourado — relatório com menos de 6 h, sem ataque teu depois dele, saque de pelo menos 10M e frota + defesa não maiores do que o saque. Interruptor novo «🟡 bons alvos (N)» mostra só esses, do maior saque para o menor.',
+        ] },
+        { v:'2.0.45', date:'21/12/2026', changes:
+        [
+            '🟡 O botão «SAI» do menu da esquerda passa a ser sempre dourado, para o encontrares logo.',
+        ] },
+        { v:'2.0.44', date:'20/12/2026', changes:
+        [
+            'Texto do quadro «Fila de 3 por planeta» corrigido: diz que o que serve outro objetivo sai da lista ao refazer.',
+        ] },
         { v:'2.0.43', date:'20/12/2026', changes:
         [
             '🎯 A Fila de amortização (⚖ Tudo) e a Fila de 3 por planeta seguem o que escolheres em «Evoluir para», seja qual for a combinação (⛏ Produção, 🚀 Expedições, ⚔ Frota): primeiro as evoluções desse objetivo, depois o apoio. Sai a regra fixa da 2.0.42 que só abria em «Só expedições».',
