@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.49
+// @version         2.0.50
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND (aliança 404 · Fleet Not Found, baseado no OGLight 5.4.3, MIT): expedições, amortização em MSU, alvos e espionagem, simulador, comparador da aliança e partilha diária com a folha da aliança
@@ -24903,7 +24903,10 @@ const CmdSim =
             const cmb = Object.keys(f).filter(id => f[id] > 0);
             const floorV = cmb.length ? Math.min(...cmb.map(spd)) : Math.max(0, ...this.cargoShips.filter(id => (avail[id] || 0) > 0).map(spd));
             const types = this.cargoShips.filter(id => (avail[id] || 0) - (out[id] || 0) > 0 && (!fast || spd(id) >= floorV))
-                .sort(fast ? (a, b) => spd(b) - spd(a) : (a, b) => ((ctx.shipFuel[a] ?? this.U[a][7]) / Math.max(1, ctx.capacity[a] || 1)) - ((ctx.shipFuel[b] ?? this.U[b][7]) / Math.max(1, ctx.capacity[b] || 1)));
+                // 2.0.50 · também na «⚡ Mais rápida»: entre os cargueiros que NÃO atrasam a frota (o filtro de cima),
+                // escolhe o que gasta menos deutério por carga — antes ordenava pelo mais rápido e punha Exploradoras
+                // mesmo quando os Bombardeiros já faziam a frota lenta e os Cargueiros Grandes não atrasavam nada
+                .sort((a, b) => ((ctx.shipFuel[a] ?? this.U[a][7]) / Math.max(1, ctx.capacity[a] || 1)) - ((ctx.shipFuel[b] ?? this.U[b][7]) / Math.max(1, ctx.capacity[b] || 1)));
             for(const id of types)
             {
                 if(need <= 0) break;
@@ -32166,6 +32169,10 @@ const CmdVersion =
 {
     LOG:
     [
+        { v:'2.0.50', date:'22/12/2026', changes:
+        [
+            '🚚 Simulador › «⚡ Mais rápida»: os cargueiros do saque passam a ser os que gastam menos deutério por carga, entre os que não atrasam a frota. Antes escolhia o mais rápido primeiro e punha Exploradoras mesmo quando a frota já ia ao passo dos Bombardeiros e os Cargueiros Grandes (mais rápidos que os Bombardeiros) não atrasavam nada.',
+        ] },
         { v:'2.0.49', date:'21/12/2026', changes:
         [
             '🔭 Ganhos › os prémios das anomalias do SAI passam a contar: quando carregas em «Recolher recompensas» → «Aceite», o 404 lê a janela do jogo (metal, cristal, deutério, naves e o lítio gasto) e guarda-o no dia. Aparece um cartão «🔭 Anomalias SAI» nos Ganhos, uma linha na comparação com o período anterior, e entra no total e nos «Maiores ganhos». Só conta a partir desta versão — os prémios já recolhidos antes não ficam lá.',
