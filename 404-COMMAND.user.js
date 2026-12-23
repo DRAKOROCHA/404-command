@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.53
+// @version         2.0.54
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND (aliança 404 · Fleet Not Found, baseado no OGLight 5.4.3, MIT): expedições, amortização em MSU, alvos e espionagem, simulador, comparador da aliança e partilha diária com a folha da aliança
@@ -99,6 +99,22 @@ const cmdDataReady = ogl => { try { const pl = Object.values(ogl?.db?.myPlanets 
 //  "cartão de ~51 px" medido ao vivo inclui a imagem da lua, a altura CSS do
 //  .smallplanet é 39 px, e é por isso que as filas se ancoram em cima e em
 //  baixo em vez de usarem tops fixos.
+// 2.0.54 · sem «piscar» ao carregar: a página fica invisível até o 404 a arrumar (máx. 2,5 s, nunca fica escondida)
+try
+{
+    if(/page=ingame/.test(location.search) || /component=/.test(location.search))
+    {
+        GM_addStyle('html.dk_boot body{visibility:hidden!important}');
+        document.documentElement.classList.add('dk_boot');
+        const dkReveal = () => document.documentElement.classList.remove('dk_boot');
+        window.dkReveal = dkReveal;
+        setTimeout(dkReveal, 2500);
+        window.addEventListener('load', () => setTimeout(dkReveal, 600));
+        window.addEventListener('error', () => setTimeout(dkReveal, 50));
+    }
+}
+catch(e) {}
+
 GM_addStyle(`#planetList .smallplanet{position:relative!important;box-sizing:border-box!important}
 #planetList .smallplanet .ogl_sideIconTop,#planetList .smallplanet .ogl_sideIconBottom,#planetList .smallplanet .ogl_sideIconInfo{align-items:center!important;display:flex!important;grid-gap:5px!important;position:absolute!important;right:-5px!important;left:auto!important;top:2px!important;transform:translateX(100%)!important;z-index:9!important;background:transparent!important;padding:0!important;margin:0!important;width:auto!important;min-width:0!important;max-width:none!important;height:auto!important;overflow:visible!important;text-shadow:0 0 5px #000!important;pointer-events:auto!important}
 #planetList .smallplanet .ogl_sideIconBottom{bottom:11px!important;top:auto!important}
@@ -1313,9 +1329,10 @@ class OGLight
                 {
                     this.isReady = true;
                     // 404 5.4.3.138: páginas sem os dados do jogo (endereço errado, página de erro) — não arranca nem mostra erro
-                    if(!document.querySelector('head meta[name="ogame-planet-type"]')) { console.info('404: página sem dados do jogo, não arranco'); return; }
+                    if(!document.querySelector('head meta[name="ogame-planet-type"]')) { window.dkReveal?.(); console.info('404: página sem dados do jogo, não arranco'); return; }
                     try { this.init(params.cache); }
                     catch(error) { cmdShowError('init', error); }
+                    finally { try { requestAnimationFrame(() => requestAnimationFrame(() => window.dkReveal?.())); } catch(e) { window.dkReveal?.(); } }
                 }
                 else
                 {
@@ -32255,6 +32272,10 @@ const CmdVersion =
 {
     LOG:
     [
+        { v:'2.0.54', date:'23/12/2026', changes:
+        [
+            '✨ Ao carregar uma página já não aparece o jogo «desformatado» e depois arrumado: a página fica escondida até o 404 a acabar de arrumar (no máximo 2,5 s — se algo falhar, aparece sempre).',
+        ] },
         { v:'2.0.53', date:'23/12/2026', changes:
         [
             '🧬 Descobertas sem reserva: por defeito já não se guardam espaços de frota para expedições — as descobertas usam todos os espaços livres. Quem quiser guardar alguns muda o número em Central 404 › Forma de vida › Descobertas.',
