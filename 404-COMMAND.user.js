@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.50
+// @version         2.0.51
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND (aliança 404 · Fleet Not Found, baseado no OGLight 5.4.3, MIT): expedições, amortização em MSU, alvos e espionagem, simulador, comparador da aliança e partilha diária com a folha da aliança
@@ -2092,6 +2092,8 @@ class OGLight
                     }
 
                     self.save();
+                    // 2.0.51 · depois de uma descoberta de sistema, a vista da galáxia passa ao sistema seguinte (só navegação; enviar é sempre o teu U/clique)
+                    try { if(settings.url.indexOf('action=sendSystemDiscoveryFleet') >= 0 && self.db.options.discoveryAutoNext !== false) setTimeout(() => DkDisc.next(self, null), 700); } catch(e) {}
                 }
             }
             else if(settings.url.indexOf('action=fetchGalaxyContent') >= 0 || settings.url.indexOf('action=fetchSolarSystemData') >= 0)
@@ -2954,6 +2956,7 @@ else
         try { setTimeout(() => CmdMsgUI.start(unsafeWindow.ogl), 1500); } catch(error) { console.warn('404 msg', error); }
         try { setTimeout(() => CmdBest.start(unsafeWindow.ogl), 2000); } catch(error) { console.warn('404 melhor evolução', error); }
         try { setTimeout(() => CmdOrion.start(unsafeWindow.ogl), 1500); } catch(error) { console.warn('404 Orion', error); }
+        try { if(/component=galaxy/.test(location.search)) setTimeout(() => DkDisc.hook(unsafeWindow.ogl), 1200); } catch(error) { console.warn('404 descobertas', error); }
         try { setTimeout(() => CmdAtk.start(unsafeWindow.ogl), 1700); } catch(error) { console.warn('404 ataques', error); }
         try { setTimeout(() => CmdGains.menu(unsafeWindow.ogl), 0); } catch(error) { console.warn('404 ganhos', error); }
         try { setTimeout(() => CmdCheck.start(unsafeWindow.ogl), 0); } catch(error) { console.warn('404 estado', error); }
@@ -19449,10 +19452,14 @@ class ShortcutManager extends Manager
             // (sendSystemDiscoveryMission por API, retirado na 1.0.66): não envia nada sozinho nem passa de sistema.
             this.add('galaxyDiscovery', () =>
             {
+                // 2.0.51 · guarda das expedições: com poucos espaços livres não manda descobertas
+                if(!DkDisc.allow(this.ogl)) return false;
+                // 2.0.51 · sistema sem nada para descobrir (e com espaços livres): passa ao seguinte em vez de enviar
+                if(DkDisc.nothingHere()) { DkDisc.next(this.ogl, 'sem posições para descobrir aqui'); return false; }
                 const btn = document.querySelector('#discoverSystemBtn, .discoverSystemLink, .systemDiscoveryLink, a[onclick*="ystemDiscovery"], button[onclick*="ystemDiscovery"], [data-action*="ystemDiscovery"]')
                     || [...document.querySelectorAll('#galaxyHeader a, #galaxyHeader button, .galaxyHeader a, .galaxyHeader button, #galaxycomponent a.btn_blue, #galaxycomponent button.btn_blue, a.btn_blue, button.btn_blue')]
                         .find(b => b.offsetParent && /descobert|discover|entdeck|découvert|ανακάλυψ/i.test(b.textContent || b.title || ''));
-                if(btn) btn.click();
+                if(btn) { DkDisc.armed = Date.now(); btn.click(); }
                 else { try { fadeBox('404: botão «Descobertas» do jogo não encontrado neste sistema', true); } catch(e) {} }
                 return false;
             });
@@ -26434,7 +26441,7 @@ const CmdLF =
             out.innerHTML = this[`render_${this.tab}`](ogl, data, A, f);
             out.querySelector('.dk_lfRes')?.addEventListener('click', () =>
             {
-                const v = window.prompt('Quantos espaços de frota deixar sempre livres antes de mandar descobertas em massa?', String(ogl.db.options.discoveryReserve ?? 10));
+                const v = window.prompt('Quantos espaços de frota deixar sempre livres antes de mandar descobertas em massa?', String(ogl.db.options.discoveryReserve ?? 14));
                 if(v === null) return;
                 ogl.db.options.discoveryReserve = Math.max(0, parseInt(v) || 0);
                 ogl.save?.();
@@ -32165,10 +32172,68 @@ const CmdLootTiers =
 //  de expedição deixam de mostrar o «= X MSU» (summarize) — a contagem
 //  interna (statify/CmdGains) fica intacta e alimenta os agregados.
 // =====================================================================================
+// 2.0.51 · descobertas de formas de vida mais rápidas, sem automatizar envios:
+// U = 1 clique teu no botão «Descobertas» do jogo; depois do envio a galáxia passa ao sistema seguinte;
+// sistemas sem posições para descobrir são saltados; e ficam sempre N espaços de frota livres para expedições.
+const DkDisc =
+{
+    armed:0,
+    reserve(ogl) { const v = ogl?.db?.options?.discoveryReserve; return Number.isFinite(+v) && v !== null && v !== '' ? Math.max(0, +v) : 14; },
+    slots()
+    {
+        const u = parseInt(document.querySelector('#slotUsed')?.textContent), m = parseInt(document.querySelector('#slotValue')?.textContent);
+        return Number.isFinite(u) && Number.isFinite(m) ? { used:u, max:m, free:m - u } : null;
+    },
+    allow(ogl)
+    {
+        const s = this.slots(), r = this.reserve(ogl);
+        if(!s || r <= 0) return true;
+        if(s.free > r) return true;
+        try { fadeBox(`404: só ${s.free} espaço(s) de frota livre(s) — ficam ${r} para expedições. (Central 404 › Forma de vida › Descobertas para mudar.)`, true); } catch(e) {}
+        return false;
+    },
+    // sem nenhum ícone de descoberta disponível no sistema (e não é por falta de espaços)
+    nothingHere()
+    {
+        const icons = [...document.querySelectorAll('.planetDiscoverIcons')];
+        if(!icons.length) return false;
+        const s = this.slots();
+        if(s && s.free <= 0) return false;
+        return !icons.some(i => !i.classList.contains('planetDiscoverUnavailable'));
+    },
+    next(ogl, why)
+    {
+        try
+        {
+            const go = (typeof submitOnKey == 'function') ? submitOnKey : unsafeWindow.submitOnKey;
+            if(typeof go != 'function') return;
+            if(why) { try { fadeBox(`404: ${why} — sistema seguinte`, false); } catch(e) {} }
+            go('ArrowRight');
+        }
+        catch(e) { console.warn('404 descobertas', e); }
+    },
+    // cliques diretos no botão/ícones do jogo também respeitam a guarda das expedições
+    hook(ogl)
+    {
+        if(this._hooked) return; this._hooked = true;
+        document.addEventListener('click', e =>
+        {
+            const t = e.target.closest?.('.discoverSystemLink, .planetDiscoverIcons');
+            if(!t || e.shiftKey) return;
+            if(!this.allow(ogl)) { e.preventDefault(); e.stopImmediatePropagation(); }
+        }, true);
+    }
+};
+
 const CmdVersion =
 {
     LOG:
     [
+        { v:'2.0.51', date:'23/12/2026', changes:
+        [
+            '🧬 Descobertas mais rápidas na Galáxia: a tecla U continua a ser 1 clique teu no botão «Descobertas» do jogo, mas agora, depois de cada envio, a vista passa SOZINHA ao sistema seguinte — vais carregando U, U, U… sem procurar. Um sistema sem posições para descobrir é saltado (U passa ao seguinte sem enviar).',
+            '🛡 Guarda das expedições: as descobertas (U, o botão do jogo ou os ícones das posições) deixam sempre 14 espaços de frota livres para as expedições. Com menos livres aparece um aviso e nada é enviado. Muda o número em Central 404 › Forma de vida › Descobertas; Shift+clique no botão do jogo passa por cima da guarda.',
+        ] },
         { v:'2.0.50', date:'22/12/2026', changes:
         [
             '🚚 Simulador › «⚡ Mais rápida»: os cargueiros do saque passam a ser os que gastam menos deutério por carga, entre os que não atrasam a frota. Antes escolhia o mais rápido primeiro e punha Exploradoras mesmo quando a frota já ia ao passo dos Bombardeiros e os Cargueiros Grandes (mais rápidos que os Bombardeiros) não atrasavam nada.',
