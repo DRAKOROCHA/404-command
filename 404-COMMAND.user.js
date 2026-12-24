@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.54
+// @version         2.0.55
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND (aliança 404 · Fleet Not Found, baseado no OGLight 5.4.3, MIT): expedições, amortização em MSU, alvos e espionagem, simulador, comparador da aliança e partilha diária com a folha da aliança
@@ -112,6 +112,55 @@ try
         window.addEventListener('load', () => setTimeout(dkReveal, 600));
         window.addEventListener('error', () => setTimeout(dkReveal, 50));
     }
+}
+catch(e) {}
+
+// 2.0.55 · 🎅 Pai Natal de trenó com renas: atravessa o ecrã no máximo 3 vezes (no total) e depois não volta
+try
+{
+    (function()
+    {
+        const KEY = 'dkSanta2026', MAX = 3;
+        const seen = +(GM_getValue(KEY, 0)) || 0;
+        if(seen >= MAX || !/component=/.test(location.search) && !/page=ingame/.test(location.search)) return;
+        const deer = (x) => `<g transform="translate(${x},0)">
+            <path d="M8 34 q14 -10 30 -2 l6 -10 q4 -2 6 2 l-2 10 q-6 8 -12 8 l-4 14 h-4 l2 -14 -12 -2 -6 14 h-4 l4 -16 q-6 -2 -8 -4z" fill="#8b5a2b"/>
+            <path d="M46 20 l-2 -10 m2 10 l6 -8 m-6 8 l-8 -6" stroke="#5c3a1a" stroke-width="2.2" fill="none" stroke-linecap="round"/>
+            <circle cx="49" cy="26" r="1.6" fill="#111"/><circle cx="53" cy="30" r="1.8" fill="#2b1a0d"/>
+        </g>`;
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 330 80" width="330" height="80">
+            <path d="M112 42 C150 36 180 44 214 40" stroke="#d9c38a" stroke-width="1.5" fill="none"/>
+            ${deer(200)}${deer(262)}
+            <g transform="translate(0,10)">
+                <path d="M0 50 q4 14 22 14 h80 q10 0 14 -8" stroke="#e8c76a" stroke-width="4" fill="none" stroke-linecap="round"/>
+                <path d="M4 22 h80 q14 0 16 14 l2 14 h-92 q-8 -12 -6 -28z" fill="#c0242a"/>
+                <path d="M4 22 h80" stroke="#f3d27a" stroke-width="3"/>
+                <rect x="58" y="6" width="22" height="16" rx="3" fill="#2f7d32"/><rect x="66" y="6" width="5" height="16" fill="#f3d27a"/>
+                <circle cx="38" cy="12" r="9" fill="#f2c9a5"/>
+                <path d="M26 10 q12 -18 26 -2 z" fill="#c0242a"/><circle cx="54" cy="6" r="3.5" fill="#fff"/>
+                <path d="M30 14 q8 16 16 0 z" fill="#fff"/>
+                <path d="M24 22 q14 -6 28 0 v4 h-28z" fill="#c0242a"/>
+            </g>
+        </svg>`;
+        const run = () =>
+        {
+            if(!document.body || document.querySelector('.dk_santa')) return;
+            GM_setValue(KEY, seen + 1);
+            GM_addStyle(`.dk_santa{position:fixed;left:-360px;z-index:100000;pointer-events:none;filter:drop-shadow(0 0 6px rgba(255,255,255,.35));animation:dkSantaFly 14s linear forwards}
+                .dk_santa svg{display:block;animation:dkSantaBob 1.1s ease-in-out infinite alternate}
+                .dk_santa i{position:absolute;right:0;top:46px;width:6px;height:6px;border-radius:50%;background:#fff6c2;box-shadow:-14px 6px 0 -1px #fff6c2,-30px 2px 0 -2px #ffe680,-46px 9px 0 -2px #fff,-64px 4px 0 -3px #ffe680;opacity:.8}
+                @keyframes dkSantaFly{0%{transform:translate(0,0)}50%{transform:translate(calc(50vw + 180px),-40px)}100%{transform:translate(calc(100vw + 380px),10px)}}
+                @keyframes dkSantaBob{from{transform:translateY(-4px)}to{transform:translateY(4px)}}`);
+            const el = document.createElement('div');
+            el.className = 'dk_santa';
+            el.style.top = (70 + Math.round(Math.random() * 140)) + 'px';
+            el.innerHTML = svg + '<i></i>';
+            document.body.appendChild(el);
+            setTimeout(() => el.remove(), 14500);
+        };
+        const go = () => setTimeout(run, 4000 + Math.random() * 6000);
+        if(document.readyState === 'complete') go(); else window.addEventListener('load', go);
+    })();
 }
 catch(e) {}
 
@@ -32272,6 +32321,10 @@ const CmdVersion =
 {
     LOG:
     [
+        { v:'2.0.55', date:'24/12/2026', changes:
+        [
+            '🎅 Feliz Natal! O Pai Natal passa de trenó, puxado por renas, a atravessar o ecrã — no máximo 3 vezes e depois não volta.',
+        ] },
         { v:'2.0.54', date:'23/12/2026', changes:
         [
             '✨ Ao carregar uma página já não aparece o jogo «desformatado» e depois arrumado: a página fica escondida até o 404 a acabar de arrumar (no máximo 2,5 s — se algo falhar, aparece sempre).',
