@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.59
+// @version         2.0.60
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND (aliança 404 · Fleet Not Found, baseado no OGLight 5.4.3, MIT): expedições, amortização em MSU, alvos e espionagem, simulador, comparador da aliança e partilha diária com a folha da aliança
@@ -129,6 +129,15 @@ tr.ogl_timesRow .ogl_returnTime{color:#7fe7ff!important;text-shadow:0 0 6px rgba
 .ogl_recallTarget.ogl_set{color:#9cffb0!important;border-color:#2bff88!important;box-shadow:0 0 10px rgba(43,255,136,.35)}
 .ogl_recallTarget.ogl_soon{color:#111!important;background:#ffd166!important;border-color:#ffd166!important}
 .ogl_recallTarget.ogl_late{color:#ff8080!important;border-color:#ff4d6d!important;box-shadow:0 0 10px rgba(255,77,109,.35)}`);
+}
+catch(e) {}
+
+// 2.0.60 · tecla U (Descobertas) roxa em 2 tons com letra cinza
+try
+{
+    GM_addStyle(`.ogl_shortcuts .ogl_shortcut[data-key-id=galaxyDiscovery],.ogl_shortcut[data-key-id=galaxyDiscovery]{background:linear-gradient(180deg,#a855f7 0%,#a855f7 50%,#5b21b6 50%,#3b0f7a 100%)!important;border-color:#2e1065!important;color:#b8b8c0!important;text-shadow:0 1px 1px #000!important}
+.ogl_shortcut[data-key-id=galaxyDiscovery] *,.ogl_shortcut[data-key-id=galaxyDiscovery]:after,.ogl_shortcut[data-key-id=galaxyDiscovery]:before{color:#b8b8c0!important}
+.ogl_shortcut[data-key-id=galaxyDiscovery]:hover{filter:brightness(1.15)}`);
 }
 catch(e) {}
 
@@ -32463,6 +32472,10 @@ const CmdVersion =
 {
     LOG:
     [
+        { v:'2.0.60', date:'27/12/2026', changes:
+          [
+            '🟣 Tecla U (Descobertas) roxa em 2 tons com letra cinza.',
+          ]},
         { v:'2.0.59', date:'27/12/2026', changes:
           [
             '🛰️ Linha de horas das frotas (se chamares / regressar às…) com visual futurista e letra nova.',
