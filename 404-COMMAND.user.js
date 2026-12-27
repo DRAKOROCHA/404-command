@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.56
+// @version         2.0.58
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND (aliança 404 · Fleet Not Found, baseado no OGLight 5.4.3, MIT): expedições, amortização em MSU, alvos e espionagem, simulador, comparador da aliança e partilha diária com a folha da aliança
@@ -115,50 +115,51 @@ try
 }
 catch(e) {}
 
-// 2.0.55 · 🎅 Pai Natal de trenó com renas: atravessa o ecrã no máximo 3 vezes (no total) e depois não volta
+// 2.0.58 · 🎆 Frase completa «Feliz 2027 tecla 3», aparece 1 só vez (uns 6 s) e apaga-se.
+// 2.0.57 · 🎆 Ano Novo: no dia 1/1/2027 (a partir da meia-noite), fogo de artifício por todo o ecrã com
+// «Feliz 2027» — no máximo 3 vezes nesse dia e depois não volta. Não tapa cliques.
 try
 {
     (function()
     {
-        const KEY = 'dkSanta2026', MAX = 3;
+        const now = new Date();
+        if(!(now.getFullYear() == 2027 && now.getMonth() == 0 && now.getDate() == 1)) return;
+        const KEY = 'dkFogo2027b', MAX = 1;
         const seen = +(GM_getValue(KEY, 0)) || 0;
-        if(seen >= MAX || !/component=/.test(location.search) && !/page=ingame/.test(location.search)) return;
-        const deer = (x) => `<g transform="translate(${x},0)">
-            <path d="M8 34 q14 -10 30 -2 l6 -10 q4 -2 6 2 l-2 10 q-6 8 -12 8 l-4 14 h-4 l2 -14 -12 -2 -6 14 h-4 l4 -16 q-6 -2 -8 -4z" fill="#8b5a2b"/>
-            <path d="M46 20 l-2 -10 m2 10 l6 -8 m-6 8 l-8 -6" stroke="#5c3a1a" stroke-width="2.2" fill="none" stroke-linecap="round"/>
-            <circle cx="49" cy="26" r="1.6" fill="#111"/><circle cx="53" cy="30" r="1.8" fill="#2b1a0d"/>
-        </g>`;
-        const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 330 80" width="330" height="80">
-            <path d="M112 42 C150 36 180 44 214 40" stroke="#d9c38a" stroke-width="1.5" fill="none"/>
-            ${deer(200)}${deer(262)}
-            <g transform="translate(0,10)">
-                <path d="M0 50 q4 14 22 14 h80 q10 0 14 -8" stroke="#e8c76a" stroke-width="4" fill="none" stroke-linecap="round"/>
-                <path d="M4 22 h80 q14 0 16 14 l2 14 h-92 q-8 -12 -6 -28z" fill="#c0242a"/>
-                <path d="M4 22 h80" stroke="#f3d27a" stroke-width="3"/>
-                <rect x="58" y="6" width="22" height="16" rx="3" fill="#2f7d32"/><rect x="66" y="6" width="5" height="16" fill="#f3d27a"/>
-                <circle cx="38" cy="12" r="9" fill="#f2c9a5"/>
-                <path d="M26 10 q12 -18 26 -2 z" fill="#c0242a"/><circle cx="54" cy="6" r="3.5" fill="#fff"/>
-                <path d="M30 14 q8 16 16 0 z" fill="#fff"/>
-                <path d="M24 22 q14 -6 28 0 v4 h-28z" fill="#c0242a"/>
-            </g>
-        </svg>`;
+        if(seen >= MAX) return;
         const run = () =>
         {
-            if(!document.body || document.querySelector('.dk_santa')) return;
+            if(!document.body || document.getElementById('dk_fogo')) return;
             GM_setValue(KEY, seen + 1);
-            GM_addStyle(`.dk_santa{position:fixed;left:-360px;z-index:100000;pointer-events:none;filter:drop-shadow(0 0 6px rgba(255,255,255,.35));animation:dkSantaFly 14s linear forwards}
-                .dk_santa svg{display:block;animation:dkSantaBob 1.1s ease-in-out infinite alternate}
-                .dk_santa i{position:absolute;right:0;top:46px;width:6px;height:6px;border-radius:50%;background:#fff6c2;box-shadow:-14px 6px 0 -1px #fff6c2,-30px 2px 0 -2px #ffe680,-46px 9px 0 -2px #fff,-64px 4px 0 -3px #ffe680;opacity:.8}
-                @keyframes dkSantaFly{0%{transform:translate(0,0)}50%{transform:translate(calc(50vw + 180px),-40px)}100%{transform:translate(calc(100vw + 380px),10px)}}
-                @keyframes dkSantaBob{from{transform:translateY(-4px)}to{transform:translateY(4px)}}`);
-            const el = document.createElement('div');
-            el.className = 'dk_santa';
-            el.style.top = (70 + Math.round(Math.random() * 140)) + 'px';
-            el.innerHTML = svg + '<i></i>';
-            document.body.appendChild(el);
-            setTimeout(() => el.remove(), 14500);
+            const cv = document.createElement('canvas');
+            cv.id = 'dk_fogo';
+            cv.style.cssText = 'position:fixed;inset:0;width:100vw;height:100vh;z-index:100001;pointer-events:none';
+            const W = cv.width = innerWidth, H = cv.height = innerHeight;
+            const txt = document.createElement('div');
+            txt.textContent = 'Feliz 2027 tecla 3';
+            txt.style.cssText = 'position:fixed;left:50%;top:38%;transform:translate(-50%,-50%) scale(.6);z-index:100002;pointer-events:none;font:900 clamp(40px,8vw,120px)/1 system-ui,sans-serif;color:#fff;text-shadow:0 0 18px #fb923c,0 0 40px #f59e0b,0 0 80px #ef4444;opacity:0;transition:opacity .8s,transform .8s';
+            document.body.append(cv, txt);
+            setTimeout(() => { txt.style.opacity = 1; txt.style.transform = 'translate(-50%,-50%) scale(1)'; }, 400);
+            const ctx = cv.getContext('2d'), parts = [], rockets = [];
+            const cols = ['#fb923c', '#facc15', '#f87171', '#60a5fa', '#4ade80', '#e879f9', '#ffffff'];
+            let t0 = performance.now(), last = 0;
+            const launch = () => rockets.push({ x:W * (.1 + Math.random() * .8), y:H, vy:-(H * (.011 + Math.random() * .006)), tx:H * (.12 + Math.random() * .45), c:cols[Math.random() * cols.length | 0] });
+            const burst = (x, y, c) => { const n = 70 + Math.random() * 50 | 0; for(let i = 0; i < n; i++) { const a = Math.PI * 2 * i / n, v = 2 + Math.random() * 4.5; parts.push({ x, y, vx:Math.cos(a) * v, vy:Math.sin(a) * v, life:1, c:Math.random() < .3 ? cols[Math.random() * cols.length | 0] : c }); } };
+            const frame = ts =>
+            {
+                const el = ts - t0;
+                ctx.globalCompositeOperation = 'destination-out'; ctx.fillStyle = 'rgba(0,0,0,.22)'; ctx.fillRect(0, 0, W, H);
+                ctx.globalCompositeOperation = 'lighter';
+                if(el < 6000 && ts - last > 260) { launch(); if(Math.random() < .5) launch(); last = ts; }
+                for(let i = rockets.length - 1; i >= 0; i--) { const r = rockets[i]; r.y += r.vy; ctx.fillStyle = r.c; ctx.fillRect(r.x - 1.5, r.y, 3, 8); if(r.y <= r.tx) { burst(r.x, r.y, r.c); rockets.splice(i, 1); } }
+                for(let i = parts.length - 1; i >= 0; i--) { const p = parts[i]; p.x += p.vx; p.y += p.vy; p.vy += .06; p.vx *= .985; p.vy *= .985; p.life -= .012; if(p.life <= 0) { parts.splice(i, 1); continue; } ctx.globalAlpha = p.life; ctx.fillStyle = p.c; ctx.beginPath(); ctx.arc(p.x, p.y, 2.2, 0, 7); ctx.fill(); }
+                ctx.globalAlpha = 1;
+                if(el > 6000) txt.style.opacity = 0;
+                if(el < 8500 || parts.length) requestAnimationFrame(frame); else { cv.remove(); txt.remove(); }
+            };
+            requestAnimationFrame(frame);
         };
-        const go = () => setTimeout(run, 4000 + Math.random() * 6000);
+        const go = () => setTimeout(run, 1500);
         if(document.readyState === 'complete') go(); else window.addEventListener('load', go);
     })();
 }
@@ -32445,6 +32446,15 @@ const CmdVersion =
 {
     LOG:
     [
+        { v:'2.0.58', date:'27/12/2026', changes:
+          [
+            '🎆 Fogo de artifício do Ano Novo com a frase completa «Feliz 2027 tecla 3»: aparece 1 só vez, uns segundos, e apaga-se.',
+          ]},
+        { v:'2.0.57', date:'27/12/2026', changes:
+        [
+            '🎅 O Pai Natal foi-se embora.',
+            '🎆 Dia 1 de janeiro de 2027, depois da meia-noite: fogo de artifício por todo o ecrã com «Feliz 2027» (no máximo 3 vezes nesse dia).',
+        ] },
         { v:'2.0.56', date:'27/12/2026', changes:
         [
             '♻ Reciclar ao segundo: no envio de frota para um campo de destroços (missão Reciclar), o 404 mostra a hora a que o TEU ataque bate nesse sítio e diz se, com a velocidade escolhida, chegas 1–5 s depois («ENVIA AGORA», verde), cedo demais («espera Xs e envia às HH:MM:SS») ou tarde.',
