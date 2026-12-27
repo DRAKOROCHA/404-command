@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.58
+// @version         2.0.59
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND (aliança 404 · Fleet Not Found, baseado no OGLight 5.4.3, MIT): expedições, amortização em MSU, alvos e espionagem, simulador, comparador da aliança e partilha diária com a folha da aliança
@@ -102,7 +102,8 @@ const cmdDataReady = ogl => { try { const pl = Object.values(ogl?.db?.myPlanets 
 // 2.0.54 · sem «piscar» ao carregar: a página fica invisível até o 404 a arrumar (máx. 2,5 s, nunca fica escondida)
 try
 {
-    if(/page=ingame/.test(location.search) || /component=/.test(location.search))
+    // 2.0.59: também quando o endereço é só /game/index.php (depois de login ou de um envio), não só page=ingame
+    if(/\/game\/index\.php/.test(location.pathname) && !/ajax=1|componentOnly|fetchResources|logout|page=shop/.test(location.search))
     {
         GM_addStyle('html.dk_boot body{visibility:hidden!important}');
         document.documentElement.classList.add('dk_boot');
@@ -112,6 +113,22 @@ try
         window.addEventListener('load', () => setTimeout(dkReveal, 600));
         window.addEventListener('error', () => setTimeout(dkReveal, 50));
     }
+}
+catch(e) {}
+
+// 2.0.59 · visual futurista da linha de horas das frotas (Orbitron/Rajdhani), carregado logo no arranque
+try
+{
+    GM_addStyle(`@import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@500;700&family=Rajdhani:wght@600;700&display=swap');
+tr.ogl_timesRow td{padding:6px 10px 8px!important;background:linear-gradient(90deg,rgba(0,229,255,.10),rgba(124,77,255,.08) 60%,rgba(0,0,0,.35))!important;border-top:1px solid rgba(0,229,255,.35)!important;border-bottom:1px solid rgba(124,77,255,.25)!important;box-shadow:inset 0 0 12px rgba(0,229,255,.08)}
+tr.ogl_timesRow .ogl_returnTime,tr.ogl_timesRow .ogl_recallTime{font-family:'Orbitron',monospace!important;font-size:12px!important;letter-spacing:1px;text-transform:uppercase;font-weight:700!important}
+tr.ogl_timesRow .ogl_recallTime{color:#ffd166!important;text-shadow:0 0 6px rgba(255,184,0,.7)}
+tr.ogl_timesRow .ogl_returnTime{color:#7fe7ff!important;text-shadow:0 0 6px rgba(0,229,255,.6)}
+.ogl_recallTarget{font-family:'Rajdhani',sans-serif!important;font-size:14px!important;font-weight:700!important;letter-spacing:1.2px;text-transform:uppercase;color:#7fe7ff!important;background:rgba(0,20,30,.6)!important;border:1px solid #00e5ff!important;border-radius:2px!important;clip-path:polygon(8px 0,100% 0,calc(100% - 8px) 100%,0 100%);padding:3px 16px!important;box-shadow:0 0 10px rgba(0,229,255,.35)}
+.ogl_recallTarget:hover{background:rgba(0,229,255,.18)!important;color:#fff!important}
+.ogl_recallTarget.ogl_set{color:#9cffb0!important;border-color:#2bff88!important;box-shadow:0 0 10px rgba(43,255,136,.35)}
+.ogl_recallTarget.ogl_soon{color:#111!important;background:#ffd166!important;border-color:#ffd166!important}
+.ogl_recallTarget.ogl_late{color:#ff8080!important;border-color:#ff4d6d!important;box-shadow:0 0 10px rgba(255,77,109,.35)}`);
 }
 catch(e) {}
 
@@ -32446,6 +32463,11 @@ const CmdVersion =
 {
     LOG:
     [
+        { v:'2.0.59', date:'27/12/2026', changes:
+          [
+            '🛰️ Linha de horas das frotas (se chamares / regressar às…) com visual futurista e letra nova.',
+            '🩹 Já não aparece desformatado ao carregar quando o endereço é só /game/index.php.',
+          ]},
         { v:'2.0.58', date:'27/12/2026', changes:
           [
             '🎆 Fogo de artifício do Ano Novo com a frase completa «Feliz 2027 tecla 3»: aparece 1 só vez, uns segundos, e apaga-se.',
