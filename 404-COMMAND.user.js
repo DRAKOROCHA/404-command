@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.55
+// @version         2.0.56
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND (aliança 404 · Fleet Not Found, baseado no OGLight 5.4.3, MIT): expedições, amortização em MSU, alvos e espionagem, simulador, comparador da aliança e partilha diária com a folha da aliança
@@ -3023,6 +3023,7 @@ else
         try { setTimeout(() => CmdBest.start(unsafeWindow.ogl), 2000); } catch(error) { console.warn('404 melhor evolução', error); }
         try { setTimeout(() => CmdOrion.start(unsafeWindow.ogl), 1500); } catch(error) { console.warn('404 Orion', error); }
         try { if(/component=galaxy/.test(location.search)) setTimeout(() => DkDisc.hook(unsafeWindow.ogl), 1200); } catch(error) { console.warn('404 descobertas', error); }
+        try { if(/component=fleetdispatch/.test(location.search)) setTimeout(() => DkFleetHelp.start(unsafeWindow.ogl), 1500); } catch(error) { console.warn('404 envio', error); }
         try { setTimeout(() => CmdAtk.start(unsafeWindow.ogl), 1700); } catch(error) { console.warn('404 ataques', error); }
         try { setTimeout(() => CmdGains.menu(unsafeWindow.ogl), 0); } catch(error) { console.warn('404 ganhos', error); }
         try { setTimeout(() => CmdCheck.start(unsafeWindow.ogl), 0); } catch(error) { console.warn('404 estado', error); }
@@ -32317,10 +32318,138 @@ const DkDisc =
     }
 };
 
+// 2.0.56 · Envio de frota: (1) reciclar AO SEGUNDO depois do teu ataque — mostra a hora a que o
+// ataque bate no mesmo sítio e a hora exata para enviar os recicladores (contagem decrescente);
+// (2) aviso quando a frota de ataque NÃO ganha ao alvo espiado (simulador do 404), contando com
+// a defesa inteira (entre ataques seguidos ela reconstrói-se ~70%) e com os teus ataques anteriores
+// ao mesmo alvo. Nada é enviado sozinho: só informação e uma confirmação ao carregar em Enviar.
+const DkFleetHelp =
+{
+    atks:[], atksAt:0, verdict:null, simKey:'', box:null,
+    fd() { return (typeof unsafeWindow !== 'undefined' && unsafeWindow.fleetDispatcher) || window.fleetDispatcher; },
+    hhmmss(ms) { const d = new Date(ms); return d.toLocaleTimeString('pt-PT', { hour:'2-digit', minute:'2-digit', second:'2-digit' }); },
+    async loadAttacks()
+    {
+        try
+        {
+            const h = await fetch('/game/index.php?page=componentOnly&component=eventList&ajax=1').then(r => r.text());
+            const d = new DOMParser().parseFromString(h, 'text/html');
+            const out = [];
+            d.querySelectorAll('tr.eventFleet').forEach(tr =>
+            {
+                const m = tr.getAttribute('data-mission-type'), back = tr.getAttribute('data-return-flight') == 'true';
+                const t = parseInt(tr.getAttribute('data-arrival-time')) * 1000;
+                const dest = (tr.querySelector('.coordsDestination')?.textContent || '').replace(/[^\d:]/g, '');
+                const friendly = /friendly/.test(tr.querySelector('.countDown, .countDown span')?.className || '') || !!tr.querySelector('.countDown .friendly');
+                if((m == '1' || m == '2') && !back && t > Date.now() && dest && friendly) out.push({ coords:dest, arrival:t, acs:m == '2' });
+            });
+            this.atks = out.sort((a, b) => a.arrival - b.arrival);
+            this.atksAt = Date.now();
+        }
+        catch(e) { console.warn('404 frota', e); }
+    },
+    mount()
+    {
+        if(this.box) return this.box;
+        const b = document.createElement('div');
+        b.id = 'dk_fleethelp';
+        b.style.cssText = 'margin:6px auto;max-width:660px;padding:8px 12px;border-radius:8px;border:1px solid rgba(251,146,60,.5);background:rgba(15,23,42,.92);color:#e2e8f0;font:12px/1.5 system-ui,sans-serif;display:none';
+        const host = document.querySelector('#fleet2') || document.querySelector('#fleetdispatchcomponent') || document.querySelector('#middle');
+        (host?.parentElement || document.body).insertBefore(b, host);
+        this.box = b;
+        return b;
+    },
+    tick(ogl)
+    {
+        const f = this.fd(); if(!f || !f.targetPlanet) return;
+        const box = this.mount();
+        const t = f.targetPlanet, coords = `${t.galaxy}:${t.system}:${t.position}`;
+        const dur = (typeof f.getDuration == 'function' ? f.getDuration() : 0) * 1000;
+        const mission = +f.mission;
+        if(Date.now() - this.atksAt > 20000) this.loadAttacks();
+        let html = '';
+        // (1) reciclagem ao segundo
+        if(mission == 8 || t.type == 2)
+        {
+            const atk = this.atks.find(a => a.coords == coords);
+            if(atk && dur > 0)
+            {
+                const arrive = Date.now() + dur, diff = Math.round((arrive - atk.arrival) / 1000);
+                const sendAt = atk.arrival + 1000 - dur, wait = Math.round((sendAt - Date.now()) / 1000);
+                const ok = diff >= 1 && diff <= 5, early = diff < 1;
+                html += `♻ <b>Teu ataque a [${coords}] bate às ${this.hhmmss(atk.arrival)}</b>. Com esta velocidade chegas às <b>${this.hhmmss(arrive)}</b> — `
+                    + (ok ? `<span style="color:#4ade80"><b>ENVIA AGORA</b> (${diff}s depois do ataque)</span>`
+                        : early ? `<span style="color:#fbbf24">cedo demais: espera <b>${wait}s</b> e envia às <b>${this.hhmmss(sendAt)}</b></span>`
+                        : `<span style="color:#f87171">${diff}s depois do ataque (alguém pode reciclar antes)</span>`);
+            }
+            else if(mission == 8) html += '♻ Sem ataque teu a caminho deste campo de destroços.';
+        }
+        // (2) ataque: ganha?
+        if(mission == 1 || mission == 2)
+        {
+            const intel = ogl.db.spyIntel?.[`${coords}:${t.type == 3 ? 3 : 1}`];
+            const ships = {}; (f.shipsToSend || []).forEach(s => { if(s.number > 0) ships[s.id] = s.number; });
+            const key = coords + JSON.stringify(ships) + (intel?.time || 0);
+            if(!intel || !intel.sim) html += (html ? '<br>' : '') + '⚔ Sem relatório de espionagem deste alvo — espia antes de atacar.';
+            else if(Object.keys(ships).length)
+            {
+                if(key != this.simKey)
+                {
+                    this.simKey = key;
+                    try
+                    {
+                        const aStats = CmdSim.stats(CmdSim.myTechs(ogl), CmdSim.myBonus(ogl, ogl.account?.currentPlanetID));
+                        const dStats = CmdSim.stats(intel.sim.techs || {}, {});
+                        const enemy = { ...(intel.sim.fleet || {}), ...(intel.sim.def || {}) };
+                        let wins = 0, r6 = 0; const N = 8;
+                        for(let i = 0; i < N; i++) { const r = CmdSim.battle({ ...ships }, enemy, aStats, dStats, 2500); if(r.win) wins++; if(r.rounds >= 6) r6++; }
+                        this.verdict = { rate:wins / N, r6, hidden:intel.hiddenFleet || intel.hiddenDef, empty:!Object.keys(enemy).length };
+                    }
+                    catch(e) { this.verdict = null; console.warn('404 sim envio', e); }
+                }
+                const v = this.verdict;
+                const before = this.atks.filter(a => a.coords == coords && a.arrival < Date.now() + dur).length;
+                if(v)
+                {
+                    const bad = v.rate < 1 || v.r6 > 0;
+                    html += (html ? '<br>' : '') + (v.empty ? '⚔ O relatório não mostra frota nem defesa.'
+                        : bad ? `<span style="color:#f87171"><b>⚠ ESTA FROTA NÃO GANHA COM SEGURANÇA</b>: ganha ${Math.round(v.rate * 100)}% das simulações${v.r6 ? `, ${v.r6} chegam à 6.ª ronda (empate)` : ''}. Junta mais naves de combate.</span>`
+                        : `<span style="color:#4ade80">⚔ Ganha em todas as simulações (defesa inteira).</span>`)
+                        + (v.hidden ? ' <span style="color:#fbbf24">Relatório incompleto (frota/defesa escondida).</span>' : '')
+                        + (before ? `<br><span style="color:#fbbf24">Já tens ${before} ataque(s) a este alvo antes deste: a defesa reconstrói-se ~70% entre combates e o saque diminui — cada onda tem de ganhar sozinha.</span>` : '');
+                }
+            }
+        }
+        box.innerHTML = html;
+        box.style.display = html ? 'block' : 'none';
+    },
+    start(ogl)
+    {
+        if(this._on) return; this._on = true;
+        this.loadAttacks();
+        setInterval(() => { try { this.tick(ogl); } catch(e) {} }, 1000);
+        document.addEventListener('click', e =>
+        {
+            const btn = e.target.closest?.('#sendFleet');
+            if(!btn) return;
+            const f = this.fd(); const m = +(f?.mission);
+            if((m == 1 || m == 2) && this.verdict && !this.verdict.empty && (this.verdict.rate < 1 || this.verdict.r6 > 0))
+            {
+                if(!window.confirm(`404: esta frota NÃO ganha com segurança (ganha ${Math.round(this.verdict.rate * 100)}% das simulações${this.verdict.r6 ? ', com empates' : ''}).\n\nEnviar na mesma?`)) { e.preventDefault(); e.stopImmediatePropagation(); }
+            }
+        }, true);
+    },
+};
+
 const CmdVersion =
 {
     LOG:
     [
+        { v:'2.0.56', date:'27/12/2026', changes:
+        [
+            '♻ Reciclar ao segundo: no envio de frota para um campo de destroços (missão Reciclar), o 404 mostra a hora a que o TEU ataque bate nesse sítio e diz se, com a velocidade escolhida, chegas 1–5 s depois («ENVIA AGORA», verde), cedo demais («espera Xs e envia às HH:MM:SS») ou tarde.',
+            '⚔ Aviso de ataque perdido: ao atacar um alvo espiado, o simulador do 404 corre com as naves escolhidas contra a frota+defesa INTEIRA do relatório. Se não ganha em todas as simulações (ou chega à 6.ª ronda = empate), aparece um aviso vermelho e, ao carregar em Enviar, pergunta se queres mesmo enviar. Avisa também quando já tens ataques anteriores ao mesmo alvo (a defesa reconstrói-se ~70% entre combates).',
+        ] },
         { v:'2.0.55', date:'24/12/2026', changes:
         [
             '🎅 Feliz Natal! O Pai Natal passa de trenó, puxado por renas, a atravessar o ecrã — no máximo 3 vezes e depois não volta.',
