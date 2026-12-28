@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.63
+// @version         2.0.64
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND (aliança 404 · Fleet Not Found, baseado no OGLight 5.4.3, MIT): expedições, amortização em MSU, alvos e espionagem, simulador, comparador da aliança e partilha diária com a folha da aliança
@@ -21,6 +21,8 @@
 // @connect         ntfy.sh
 // @connect         www.mmorpg-stat.eu
 // @connect         api.telegram.org
+// @connect         discord.com
+// @connect         discordapp.com
 // @connect         script.google.com
 // @connect         script.googleusercontent.com
 // @run-at          document-start
@@ -441,6 +443,460 @@ try
         };
         const go = () => { let n = 0; const iv = setInterval(() => { bar(); if(++n > 40) clearInterval(iv); }, 3000); document.addEventListener('click', () => setTimeout(refresh, 900), true); };
         if(document.readyState === 'complete') go(); else window.addEventListener('load', go);
+    })();
+}
+catch(e) {}
+
+// 2.0.64 · 📋 HOJE — um só ecrã com o que precisa de ti agora: filas paradas (edifícios, formas de vida,
+// pesquisa), armazéns cheios ou quase, energia negativa, comida a 0, recompensas do SAI por recolher e
+// espaços de expedição livres. Cada linha leva ao planeta/página certa com 1 clique teu. Tecla H abre/fecha.
+// Só lê o que o 404 já guardou (db.myPlanets) e a página aberta — não faz pedidos ao jogo nem mexe em nada.
+try
+{
+    (function()
+    {
+        const W = (typeof unsafeWindow !== 'undefined') ? unsafeWindow : window;
+        const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' })[c]);
+        const fmt = (n) => { n = Math.abs(+n || 0); return n >= 1e9 ? (n / 1e9).toFixed(2).replace('.', ',') + 'G' : n >= 1e6 ? (n / 1e6).toFixed(1).replace('.', ',') + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'k' : String(Math.round(n)); };
+        const dur = (ms) => { const m = Math.max(0, Math.round(ms / 6e4)); if(m < 60) return m + ' min'; const h = Math.floor(m / 60); if(h < 48) return h + 'h' + (m % 60 ? ' ' + (m % 60) + 'm' : ''); return Math.floor(h / 24) + 'd ' + (h % 24) + 'h'; };
+        const url = (component, cp) => `/game/index.php?page=ingame&component=${component}${cp ? '&cp=' + cp : ''}`;
+        const RES = [['metal', 'Metal', 'prodMetal', 'metalStorage', 'resources'], ['crystal', 'Cristal', 'prodCrystal', 'crystalStorage', 'resources'], ['deut', 'Deutério', 'prodDeut', 'deutStorage', 'resources']];
+
+        const names = () =>
+        {
+            const out = {};
+            document.querySelectorAll('#planetList .smallplanet').forEach(el =>
+            {
+                const pid = (el.id || '').replace('planet-', '');
+                const pn = el.querySelector('.planet-name')?.textContent?.trim();
+                if(pid && pn) out[pid] = pn;
+                const ml = el.querySelector('.moonlink');
+                const mn = ml?.querySelector('img')?.getAttribute('alt');
+                const mid = (ml?.getAttribute('href') || '').match(/cp=(\d+)/)?.[1];
+                if(mid && mn) out[mid] = mn;
+            });
+            return out;
+        };
+
+        // monta a lista de pontos a ver; cada item: { lvl: 'red'|'amber'|'info', icon, who, txt, href, sort }
+        const collect = () =>
+        {
+            const ogl = W.ogl, db = ogl?.db;
+            if(!db || !db.myPlanets) return null;
+            const now = Date.now(), nm = names(), items = [];
+            const add = (lvl, icon, who, txt, href, sort) => items.push({ lvl, icon, who, txt, href, sort: sort || 0 });
+            const planets = Object.values(db.myPlanets).filter(p => p && p.id && p.type == 'planet');
+            planets.sort((a, b) => String(a.coords).localeCompare(String(b.coords), undefined, { numeric:true }));
+
+            planets.forEach(p =>
+            {
+                const who = nm[p.id] || p.coords || p.id;
+                const up = p.upgrades || {};
+                const live = (arr) => (arr || []).filter(u => (u.end || 0) > now);
+                const soon = (arr) => { const l = live(arr); return l.length ? Math.min(...l.map(u => u.end)) - now : null; };
+                const qs = [['baseBuilding', '🏗', 'Edifícios', 'supplies'], ['lfBuilding', '🧬', 'Edifícios LF', 'lfbuildings'], ['lfResearch', '🔬', 'Pesquisa LF', 'lfresearch']];
+                // filas — 1 linha por planeta: a pesquisa de forma de vida parada é vermelho; edifícios parados é amarelo
+                const idle = [], ending = [], check = [];
+                qs.forEach(([k, ic, label, comp]) =>
+                {
+                    if(k != 'baseBuilding' && !p.lifeform) return;
+                    const l = live(up[k]);
+                    const lastPQ = +db.lastProductionQueueUpdate || 0;
+                    // acabou DEPOIS da última leitura das filas: pode já haver o nível seguinte a correr → só pedir para confirmar
+                    if(!l.length && (up[k] || []).some(u => (u.end || 0) > lastPQ)) { check.push([k, label, comp]); return; }
+                    if(!l.length) idle.push([k, label, comp]);
+                    else { const left = soon(up[k]); if(left < 20 * 6e4) ending.push(`${label.toLowerCase()} acaba em <b>${dur(left)}</b>`); }
+                });
+                if(idle.length)
+                {
+                    const lfr = idle.find(x => x[0] == 'lfResearch');
+                    const txt = idle.map(x => x[1]).join(' · ');
+                    add(lfr ? 'red' : 'amber', lfr ? '🔬' : '🏗', who, `<b>Fila parada:</b> ${txt}`, url((lfr || idle[0])[2], p.id), lfr ? 1 : 3);
+                }
+                if(ending.length) add('amber', '⏳', who, ending.join(' · ') + ' — prepara o próximo', url('productionqueue', p.id), 4);
+                if(check.length) add('amber', '🔁', who, `${check.map(x => x[1]).join(' · ')}: <b>acabou</b> desde a última leitura — confirma se o próximo já está na fila`, url(check[0][2], p.id), 2);
+                // armazéns
+                const hrs = Math.max(0, (now - (p.lastRefresh || now)) / 36e5);
+                RES.forEach(([k, label, pk, sk, comp]) =>
+                {
+                    const cap = +p[sk] || 0, prod = +p[pk] || 0;
+                    if(!cap) return;
+                    const have = Math.min((+p[k] || 0) + prod * hrs, Math.max(cap, +p[k] || 0));
+                    if(have >= cap) add('red', '📦', who, `${label} <b>cheio</b> (${fmt(have)} / ${fmt(cap)}) — a produção desse recurso parou`, url(comp, p.id), 2);
+                    else if(prod > 0) { const t = (cap - have) / prod * 36e5; if(t < 4 * 36e5) add('amber', '📦', who, `${label} enche em <b>${dur(t)}</b> (${fmt(have)} / ${fmt(cap)})`, url(comp, p.id), 4); }
+                });
+                // energia e comida
+                if((+p.energy || 0) < 0) add('red', '⚡', who, `Energia <b>${fmt(p.energy)} negativa</b> — as minas produzem menos`, url('resourcesettings', p.id), 0);
+                if(p.lifeform && p.food != null && (+p.food || 0) <= 0) add('amber', '🍞', who, `Comida <b>a 0</b> — vê se há população com fome`, url('lfbuildings', p.id), 5);
+            });
+
+            // pesquisa normal (uma só para a conta)
+            const rq = db.baseResearchQueue;
+            if(rq && rq.time && (rq.end || 0) < now) add('red', '🧪', 'Conta', 'Laboratório: <b>pesquisa parada</b>', url('research'), 1);
+            else if(rq && rq.end && rq.end - now < 20 * 6e4) add('amber', '🧪', 'Conta', `Laboratório: acaba em <b>${dur(rq.end - now)}</b>`, url('research'), 3);
+
+            // SAI: recompensa por recolher (lida do ícone do menu do próprio jogo)
+            if(document.querySelector('.menuImage.iascanner_claimable')) add('red', '🛰', 'SAI', '<b>Recompensa de anomalia por recolher</b> (custa lítio)', url('orion') + '&tab=missions', 0);
+
+            // espaços de expedição
+            const ex = db.expeditionSlots;
+            if(ex && ex.max && (ex.used || 0) < ex.max && now - (ex.time || 0) < 6 * 36e5) add('info', '🚀', 'Frota', `<b>${ex.max - ex.used}</b> espaço(s) de expedição livre(s) (lido há ${dur(now - ex.time)})`, url('fleetdispatch'), 6);
+
+            const order = { red:0, amber:1, info:2 };
+            items.sort((a, b) => order[a.lvl] - order[b.lvl] || a.sort - b.sort || String(a.who).localeCompare(String(b.who), undefined, { numeric:true }));
+            const age = now - (+db.lastProductionQueueUpdate || 0);
+            return { items, age };
+        };
+
+        const CSS = `
+#dk_today_ov{position:fixed;inset:0;z-index:100004;background:rgba(2,6,12,.62);display:flex;align-items:flex-start;justify-content:center;padding-top:6vh}
+#dk_today{width:min(620px,94vw);max-height:84vh;display:flex;flex-direction:column;background:linear-gradient(180deg,#141c26,#0d131b);border:1px solid #fb923c66;border-radius:12px;box-shadow:0 18px 60px rgba(0,0,0,.7),0 0 0 1px #000;color:#d6dee8;font:13px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;overflow:hidden}
+#dk_today .tdH{display:flex;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid #22303f;background:linear-gradient(90deg,#fb923c22,transparent)}
+#dk_today .tdH b{font-size:16px;color:#fff;letter-spacing:.3px}
+#dk_today .tdH .tdAge{margin-left:auto;color:#8aa0b5;font-size:11px}
+#dk_today .tdH .tdX{cursor:pointer;color:#8aa0b5;font-size:18px;padding:0 4px}
+#dk_today .tdH .tdX:hover{color:#fb923c}
+#dk_today .tdSum{display:flex;gap:8px;padding:10px 16px;border-bottom:1px solid #1b2633}
+#dk_today .tdChip{border-radius:999px;padding:3px 10px;font-weight:700;font-size:12px}
+#dk_today .tdChip.red{background:#7f1d1d55;color:#fca5a5;border:1px solid #ef444466}
+#dk_today .tdChip.amber{background:#78350f55;color:#fcd34d;border:1px solid #f59e0b66}
+#dk_today .tdChip.info{background:#0c4a6e55;color:#7dd3fc;border:1px solid #38bdf866}
+#dk_today .tdList{overflow:auto;padding:6px 8px 10px}
+#dk_today .tdSec{color:#8aa0b5;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.8px;margin:10px 8px 4px}
+#dk_today a.tdRow{display:grid;grid-template-columns:26px 92px 1fr 18px;align-items:center;gap:6px;padding:7px 8px;border-radius:8px;text-decoration:none;color:#d6dee8;border-left:3px solid transparent}
+#dk_today a.tdRow:hover{background:#1b2633}
+#dk_today a.tdRow.red{border-left-color:#ef4444}
+#dk_today a.tdRow.amber{border-left-color:#f59e0b}
+#dk_today a.tdRow.info{border-left-color:#38bdf8}
+#dk_today .tdIc{font-size:16px;text-align:center}
+#dk_today .tdWho{color:#fb923c;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#dk_today .tdGo{color:#56708a}
+#dk_today a.tdRow:hover .tdGo{color:#fb923c}
+#dk_today .tdOk{padding:22px;text-align:center;color:#86efac;font-size:14px}
+#dk_today .tdF{padding:8px 16px;border-top:1px solid #1b2633;color:#6b8196;font-size:11px;display:flex;gap:10px;align-items:center}
+#dk_today .tdF a{color:#7dd3fc}
+.dk_todayBadge{display:inline-block;min-width:16px;padding:0 4px;margin-left:6px;border-radius:9px;background:#ef4444;color:#fff;font:700 10px/16px system-ui,sans-serif;text-align:center}
+.dk_todayBadge.zero{background:#15803d}`;
+
+        const close = () => document.getElementById('dk_today_ov')?.remove();
+        const open = () =>
+        {
+            if(document.getElementById('dk_today_ov')) { close(); return; }
+            const data = collect();
+            const ov = document.createElement('div');
+            ov.id = 'dk_today_ov';
+            ov.addEventListener('click', (e) => { if(e.target === ov) close(); });
+            if(!data) { ov.innerHTML = '<div id="dk_today"><div class="tdOk">O 404 ainda não tem dados — abre a Vista geral uma vez.</div></div>'; document.body.append(ov); return; }
+            const c = { red:0, amber:0, info:0 };
+            data.items.forEach(i => c[i.lvl]++);
+            const SEC = { red:'Precisa de ti agora', amber:'Em breve', info:'Para saberes' };
+            let html = '', last = '';
+            data.items.forEach(i =>
+            {
+                if(i.lvl !== last) { html += `<div class="tdSec">${SEC[i.lvl]}</div>`; last = i.lvl; }
+                html += `<a class="tdRow ${i.lvl}" href="${i.href}"><span class="tdIc">${i.icon}</span><span class="tdWho" title="${esc(i.who)}">${esc(i.who)}</span><span>${i.txt}</span><span class="tdGo">›</span></a>`;
+            });
+            if(!data.items.length) html = '<div class="tdOk">✅ Tudo a andar: nenhuma fila parada, nada cheio, nada negativo.</div>';
+            const ageTxt = data.age > 0 && data.age < 864e5 * 30 ? `filas lidas há ${dur(data.age)}` : 'filas ainda não lidas';
+            ov.innerHTML = `<div id="dk_today" role="dialog" aria-label="Hoje">
+                <div class="tdH"><b>📋 Hoje</b><span class="tdAge">${ageTxt}</span><span class="tdX" title="Fechar (H ou Esc)">✕</span></div>
+                <div class="tdSum"><span class="tdChip red">${c.red} agora</span><span class="tdChip amber">${c.amber} em breve</span><span class="tdChip info">${c.info} info</span></div>
+                <div class="tdList">${html}</div>
+                <div class="tdF">Clica numa linha para ir lá. <a href="${url('productionqueue')}">↻ Ler as filas outra vez</a><span style="margin-left:auto">H abre/fecha · Esc fecha</span></div>
+            </div>`;
+            ov.querySelector('.tdX').onclick = close;
+            document.body.append(ov);
+        };
+
+        const badge = () =>
+        {
+            try
+            {
+                const data = collect(); if(!data) return;
+                const n = data.items.filter(i => i.lvl == 'red').length;
+                const lab = document.querySelector('#dk_todayMenu .textlabel'); if(!lab) return;
+                let b = lab.querySelector('.dk_todayBadge');
+                if(!b) { b = document.createElement('span'); b.className = 'dk_todayBadge'; lab.append(b); }
+                b.textContent = n ? String(n) : '✓';
+                b.classList.toggle('zero', !n);
+            }
+            catch(e) {}
+        };
+
+        const mount = () =>
+        {
+            try
+            {
+                if(!document.getElementById('dk_today_css')) { const st = document.createElement('style'); st.id = 'dk_today_css'; st.textContent = CSS; document.head.append(st); }
+                const menu = document.querySelector('#menuTable');
+                if(menu && !document.getElementById('dk_todayMenu'))
+                {
+                    const li = document.createElement('li');
+                    li.id = 'dk_todayMenu';
+                    li.innerHTML = `<span class="menu_icon"><a class="tooltipRight" title="Hoje: o que precisa de ti (tecla H)" href="#"><i class="material-icons" style="color:#fb923c">today</i></a></span><a class="menubutton" href="#"><span class="textlabel">📋 Hoje</span></a>`;
+                    li.querySelectorAll('a').forEach(a => a.addEventListener('click', (e) => { e.preventDefault(); open(); }));
+                    menu.prepend(li);
+                }
+                badge();
+            }
+            catch(e) {}
+        };
+
+        document.addEventListener('keydown', (e) =>
+        {
+            if(e.ctrlKey || e.altKey || e.metaKey) return;
+            const t = e.target, tag = (t && t.tagName) || '';
+            if(/INPUT|TEXTAREA|SELECT/.test(tag) || (t && t.isContentEditable)) return;
+            if(e.key === 'Escape' && document.getElementById('dk_today_ov')) { close(); return; }
+            if(e.key === 'h' || e.key === 'H') { e.preventDefault(); open(); }
+        }, true);
+
+        const go = () => { let n = 0; const iv = setInterval(() => { mount(); if(++n > 10) clearInterval(iv); }, 1500); setInterval(badge, 60000); };
+        if(document.readyState === 'complete') go(); else window.addEventListener('load', go);
+        try { W.dkToday = { open, collect }; } catch(e) {}
+    })();
+}
+catch(e) {}
+
+// 2.0.64 · ✨ Efeito de recolha: quando o MSU ganho hoje sobe (expedição, batalha, destroços, anomalia),
+// partículas de metal/cristal/deutério voam até ao quadrado do MSU (canto inferior esquerdo), que pulsa
+// e mostra «+X». Só animação no ecrã: lê o número que o próprio 404 mostra no quadrado.
+try
+{
+    (function()
+    {
+        const KEY = 'dkFxMsuLast';
+        const parse = (t) =>
+        {
+            const m = String(t || '').replace(/\s+/g, ' ').match(/(-?[\d.,]+)\s*(k|K|M|G|T)?\s*MSU/);
+            if(!m) return null;
+            const v = parseFloat(m[1].replace(/\./g, '').replace(',', '.'));
+            return isFinite(v) ? v * ({ k:1e3, K:1e3, M:1e6, G:1e9, T:1e12 }[m[2]] || 1) : null;
+        };
+        const fmt = (n) => n >= 1e9 ? (n / 1e9).toFixed(2).replace('.', ',') + 'G' : n >= 1e6 ? (n / 1e6).toFixed(1).replace('.', ',') + 'M' : n >= 1e3 ? Math.round(n / 1e3) + 'k' : String(Math.round(n));
+        const box = () => document.querySelector('.ogl_miniStats');
+        const dayKey = () => new Date().toISOString().slice(0, 10);
+        const load = () => { try { return JSON.parse(localStorage.getItem(KEY) || 'null'); } catch(e) { return null; } };
+        const save = (v) => { try { localStorage.setItem(KEY, JSON.stringify({ d:dayKey(), v })); } catch(e) {} };
+
+        const CSS = `
+.dk_fxP{position:fixed;z-index:100006;width:12px;height:12px;border-radius:50%;pointer-events:none;will-change:transform,opacity;box-shadow:0 0 10px currentColor,0 0 2px #fff}
+.dk_fxPlus{position:fixed;z-index:100007;pointer-events:none;font:800 18px/1 system-ui,sans-serif;color:#fde68a;text-shadow:0 0 8px rgba(251,146,60,.9),0 2px 3px #000;animation:dkFxUp 1.6s ease-out forwards}
+@keyframes dkFxUp{0%{opacity:0;transform:translate(-50%,6px) scale(.8)}15%{opacity:1;transform:translate(-50%,-6px) scale(1.08)}100%{opacity:0;transform:translate(-50%,-46px) scale(1)}}
+.ogl_miniStats.dk_fxHit{animation:dkFxHit .55s ease-out}
+@keyframes dkFxHit{0%{box-shadow:0 0 0 0 rgba(251,146,60,.0)}35%{box-shadow:0 0 0 6px rgba(251,146,60,.45),0 0 22px rgba(253,186,116,.7);transform:scale(1.04)}100%{box-shadow:0 0 0 0 rgba(251,146,60,0);transform:scale(1)}}`;
+        const ensureCss = () => { if(!document.getElementById('dk_fx_css')) { const st = document.createElement('style'); st.id = 'dk_fx_css'; st.textContent = CSS; document.head.append(st); } };
+
+        const burst = (gain) =>
+        {
+            const b = box(); if(!b) return;
+            ensureCss();
+            const r = b.getBoundingClientRect();
+            const tx = r.left + r.width * 0.5, ty = r.top + r.height * 0.45;
+            const mid = document.querySelector('#middle') || document.body;
+            const mr = mid.getBoundingClientRect();
+            const sx = mr.left + mr.width * 0.5, sy = Math.min(window.innerHeight * 0.45, mr.top + 260);
+            const colors = ['#9a9ac1', '#8dceec', '#41aa9c', '#fdba74', '#1dd1a1'];
+            const n = Math.max(10, Math.min(34, Math.round(8 + Math.log10(Math.max(gain, 1)) * 3)));
+            for(let i = 0; i < n; i++)
+            {
+                const p = document.createElement('div');
+                p.className = 'dk_fxP';
+                const col = colors[i % colors.length];
+                p.style.background = col; p.style.color = col;
+                const ox = sx + (Math.random() - 0.5) * 220, oy = sy + (Math.random() - 0.5) * 140;
+                p.style.left = '0px'; p.style.top = '0px';
+                document.body.append(p);
+                const cx = (ox + tx) / 2 + (Math.random() - 0.5) * 260, cy = Math.min(oy, ty) - 120 - Math.random() * 120;
+                const t0 = performance.now() + i * 28, T = 900 + Math.random() * 350;
+                const step = (now) =>
+                {
+                    const k = Math.min(1, Math.max(0, (now - t0) / T));
+                    const e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+                    const x = (1 - e) * (1 - e) * ox + 2 * (1 - e) * e * cx + e * e * tx;
+                    const y = (1 - e) * (1 - e) * oy + 2 * (1 - e) * e * cy + e * e * ty;
+                    const s = 1 - e * 0.55;
+                    p.style.transform = `translate(${x - 6}px,${y - 6}px) scale(${s})`;
+                    p.style.opacity = k < 0.05 ? k * 20 : (k > 0.92 ? (1 - k) * 12 : 1);
+                    if(k < 1) requestAnimationFrame(step);
+                    else
+                    {
+                        p.remove();
+                        if(i === n - 1)
+                        {
+                            b.classList.remove('dk_fxHit'); void b.offsetWidth; b.classList.add('dk_fxHit');
+                            const plus = document.createElement('div');
+                            plus.className = 'dk_fxPlus';
+                            plus.textContent = `+${fmt(gain)} MSU`;
+                            plus.style.left = tx + 'px'; plus.style.top = (r.top - 8) + 'px';
+                            document.body.append(plus);
+                            setTimeout(() => plus.remove(), 1700);
+                        }
+                    }
+                };
+                requestAnimationFrame(step);
+            }
+        };
+
+        const check = () =>
+        {
+            const b = box(); if(!b) return;
+            const v = parse(b.textContent);
+            if(v == null) return;
+            const last = load();
+            if(last && last.d === dayKey() && v > last.v * 1.0005 && v - last.v >= 1e5) burst(v - last.v);
+            if(!last || last.d !== dayKey() || v !== last.v) save(v);
+        };
+
+        const go = () =>
+        {
+            let tries = 0;
+            const iv = setInterval(() =>
+            {
+                const b = box();
+                if(b || ++tries > 20)
+                {
+                    clearInterval(iv);
+                    if(!b) return;
+                    setTimeout(check, 1200);
+                    new MutationObserver(() => { clearTimeout(go.t); go.t = setTimeout(check, 400); }).observe(b, { subtree:true, childList:true, characterData:true });
+                }
+            }, 500);
+        };
+        if(document.readyState === 'complete') go(); else window.addEventListener('load', go);
+        try { ((typeof unsafeWindow !== 'undefined') ? unsafeWindow : window).dkFxBurst = burst; } catch(e) {}
+    })();
+}
+catch(e) {}
+
+// 2.0.64 · ☁ 404 NUVEM — sem chaves nem códigos: usa a folha da aliança que o 404 já conhece
+// (options.allyShareUrl). Cada jogador é reconhecido sozinho pelo servidor + ID de jogador do próprio jogo.
+// Guarda: definições, PNA, ganhos/estatísticas, anomalias SAI, alvos marcados, filtros, espionagem.
+// Ao abrir o jogo noutro aparelho, vai buscar os dados e junta-os (estatísticas: junta os dias;
+// o resto: fica o mais recente). Grava a cada ~10 min e ao esconder o separador. Não toca no jogo.
+try
+{
+    (function()
+    {
+        const W = (typeof unsafeWindow !== 'undefined') ? unsafeWindow : window;
+        const ST = 'dkCloudState';
+        const DB_KEYS = ['options', 'stats', 'pna', 'tags', 'dkAnom', 'classByDay', 'actionList', 'spyIntel', 'huntProtect', 'lastPinnedList', 'spytableFilters', 'inactivesFilter', 'activesFilter', 'fleetLimiter', 'keepEnoughCapacityShip', 'keepEnoughCapacityShipJumpgate', 'amortMeas'];
+        const OPT_SKIP = ['discordWebhook', 'telegramToken']; // segredos ficam só neste aparelho
+        const GM_KEYS = ['dkExpiryV1', 'dkPhalanxV1'];
+        const st = () => { try { return JSON.parse(GM_getValue(ST, '{}')) || {}; } catch(e) { return {}; } };
+        const setSt = (o) => { try { GM_setValue(ST, JSON.stringify(Object.assign(st(), o))); } catch(e) {} };
+        const base = () => W.ogl?.db?.options?.allyShareUrl || '';
+        const who = () => ({ servidor:location.host, id:String(W.ogl?.account?.id || ''), jogador:String(W.ogl?.account?.name || document.querySelector('head meta[name="ogame-player-name"]')?.getAttribute('content') || '') });
+        const hhmm = () => new Date().toLocaleTimeString('pt-PT').slice(0, 5);
+        const show = (txt, bad) =>
+        {
+            setSt({ last:txt, bad:!!bad, lastT:Date.now() });
+            const ic = document.querySelector('#dk_cloudMenu .material-icons'); if(ic) ic.style.color = bad ? '#f87171' : '#7dd3fc';
+            const a = document.querySelector('#dk_cloudMenu .menu_icon a'); if(a) a.title = '404 Nuvem: ' + txt;
+        };
+
+        const snapshot = () =>
+        {
+            const db = W.ogl?.db; if(!db) return null;
+            const data = { db:{}, gm:{} };
+            DB_KEYS.forEach(k => { if(db[k] !== undefined) data.db[k] = db[k]; });
+            if(data.db.options) { data.db.options = Object.assign({}, data.db.options); OPT_SKIP.forEach(k => delete data.db.options[k]); }
+            [...GM_KEYS, `${W.ogl.DBName}_lfopt`].forEach(k => { try { const v = GM_getValue(k); if(v !== undefined) data.gm[k] = v; } catch(e) {} });
+            return data;
+        };
+
+        const push = (why) => new Promise((done) =>
+        {
+            const url = base(), w = who();
+            if(!url || !w.id || push.busy) return done(false);
+            const data = snapshot(); if(!data) return done(false);
+            push.busy = true;
+            const t = Date.now();
+            const body = JSON.stringify(Object.assign({ tipo:'nuvem', v:1, t }, w, { data }));
+            const ok = () => { push.busy = false; setSt({ pushT:t }); show(`gravado às ${hhmm()} (${why})`); done(true); };
+            // O Google responde com um redirecionamento; nalguns browsers o Tampermonkey segue-o com POST e dá 404/405,
+            // mas os dados já ficaram gravados — nesse caso confirma-se com um GET leve (?nuvemStat=).
+            const confirm = () => GM_xmlhttpRequest({ method:'GET', anonymous:true, url:`${url}${url.includes('?') ? '&' : '?'}nuvemStat=${encodeURIComponent(w.id)}&srv=${encodeURIComponent(w.servidor)}`, timeout:30000,
+                onload:(r) => { let j = null; try { j = JSON.parse(r.responseText); } catch(e) {} if(j?.ok && +j.t === t) ok(); else { push.busy = false; show(j?.erro ? 'a folha ainda não tem a nuvem (falta atualizar o Apps Script)' : 'não confirmou a gravação', true); done(false); } },
+                onerror:() => { push.busy = false; show('sem ligação à folha', true); done(false); } });
+            GM_xmlhttpRequest({ method:'POST', anonymous:true, url, data:body, headers:{ 'Content-Type':'text/plain;charset=utf-8' }, timeout:60000,
+                onload:(r) => { let j = null; try { j = JSON.parse(r.responseText); } catch(e) {} if(j?.ok) return ok(); if(j && (j.erro || j.error)) { push.busy = false; show('a folha recusou: ' + (j.erro || j.error), true); return done(false); } confirm(); },
+                onerror:() => { push.busy = false; show('sem ligação à folha', true); done(false); },
+                ontimeout:() => confirm() });
+        });
+
+        const pull = () => new Promise((done) =>
+        {
+            const url = base(), w = who();
+            if(!url || !w.id) return done(false);
+            GM_xmlhttpRequest({ method:'GET', anonymous:true, url:`${url}${url.includes('?') ? '&' : '?'}nuvem=${encodeURIComponent(w.id)}&srv=${encodeURIComponent(w.servidor)}`, timeout:60000,
+                onload:(r) =>
+                {
+                    let j = null; try { j = JSON.parse(r.responseText); } catch(e) {}
+                    if(!j?.ok || (!j.vazio && j.dados == null)) { show(j ? 'a folha ainda não tem a nuvem (falta atualizar o Apps Script)' : 'resposta estranha da folha', true); return done(false); }
+                    setSt({ pullT:Date.now() });
+                    if(j.vazio) { show('primeira vez — a gravar'); return push('1.ª vez').then(done); }
+                    try
+                    {
+                        const cloud = typeof j.dados === 'string' ? JSON.parse(j.dados) : j.dados;
+                        const db = W.ogl.db, d = cloud?.data || {};
+                        const newer = (+cloud?.t || 0) > (+st().pushT || 0); // outro aparelho gravou depois deste
+                        if(d.db?.stats) { db.stats = db.stats || {}; Object.entries(d.db.stats).forEach(([day, v]) => { const mine = db.stats[day]; if(!mine || JSON.stringify(v).length > JSON.stringify(mine).length) db.stats[day] = v; }); }
+                        if(d.db?.dkAnom) { db.dkAnom = db.dkAnom || {}; Object.entries(d.db.dkAnom).forEach(([day, v]) => { if(!db.dkAnom[day] || (v?.count || 0) > (db.dkAnom[day]?.count || 0)) db.dkAnom[day] = v; }); }
+                        if(newer)
+                        {
+                            DB_KEYS.filter(k => k != 'stats' && k != 'dkAnom').forEach(k =>
+                            {
+                                if(d.db?.[k] === undefined) return;
+                                if(k == 'options') { const keep = { allyShareUrl:db.options?.allyShareUrl }; OPT_SKIP.forEach(s => keep[s] = db.options?.[s]); db.options = Object.assign({}, db.options, d.db.options, keep); }
+                                else db[k] = d.db[k];
+                            });
+                            Object.entries(d.gm || {}).forEach(([k, v]) => { try { GM_setValue(k, v); } catch(e) {} });
+                            setSt({ pushT:+cloud.t });
+                        }
+                        try { W.ogl.save?.(); } catch(e) {}
+                        show(`lido às ${hhmm()}${newer ? ' — juntei os dados do outro aparelho' : ''}`);
+                        done(true);
+                    }
+                    catch(e) { show('dados da nuvem ilegíveis', true); done(false); }
+                },
+                onerror:() => { show('sem ligação à folha', true); done(false); } });
+        });
+
+        const mount = () =>
+        {
+            try
+            {
+                const menu = document.querySelector('#menuTable');
+                if(!menu || document.getElementById('dk_cloudMenu')) return;
+                const s = st();
+                const li = document.createElement('li');
+                li.id = 'dk_cloudMenu';
+                li.innerHTML = `<span class="menu_icon"><a class="tooltipRight" href="#" title="404 Nuvem: ${String(s.last || 'à espera').replace(/"/g, '')}"><i class="material-icons" style="color:${s.bad ? '#f87171' : '#7dd3fc'}">cloud_sync</i></a></span><a class="menubutton" href="#"><span class="textlabel">☁ Nuvem</span></a>`;
+                li.querySelectorAll('a').forEach(a => a.addEventListener('click', async (e) =>
+                {
+                    e.preventDefault();
+                    try { W.fadeBox?.('☁ A sincronizar…'); } catch(e2) {}
+                    await pull(); await push('à mão');
+                    const s2 = st();
+                    try { W.fadeBox?.((s2.bad ? '⚠ ' : '✅ ') + '404 Nuvem: ' + s2.last, !!s2.bad); } catch(e2) {}
+                }));
+                const today = document.getElementById('dk_todayMenu');
+                if(today) today.after(li); else menu.prepend(li);
+            }
+            catch(e) {}
+        };
+
+        const go = () =>
+        {
+            let n = 0; const iv = setInterval(() => { mount(); if(++n > 10) clearInterval(iv); }, 1500);
+            // lê da folha ao abrir (no máximo 1 vez a cada 5 min), grava a cada ~10 min e ao esconder o separador
+            setTimeout(() => { if(Date.now() - (+st().pullT || 0) > 5 * 60000) pull(); }, 7000);
+            setInterval(() => push('auto'), 10 * 60000 + Math.floor(Math.random() * 60000));
+            document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'hidden' && Date.now() - (+st().pushT || 0) > 2 * 60000) push('ao sair'); });
+        };
+        if(document.readyState === 'complete') go(); else window.addEventListener('load', go);
+        try { W.dkCloud = { push, pull }; } catch(e) {}
     })();
 }
 catch(e) {}
@@ -1334,8 +1790,10 @@ html body #menuTable li a.menubutton{background:linear-gradient(90deg,rgba(194,6
 html body #menuTable li a.menubutton:hover{border-color:rgba(253,186,116,.5)!important;filter:brightness(1.18)}
 html body #menuTable li a.menubutton.selected{background:linear-gradient(90deg,rgba(234,88,12,.85),rgba(154,52,18,.6))!important;border-color:rgba(253,186,116,.6)!important;box-shadow:0 0 10px rgba(249,115,22,.45)}
 html body #menuTable li a.menubutton .textlabel{color:#ffedd5!important;text-shadow:0 1px 2px rgba(0,0,0,.6)}
-html body #menuTable li a.menubutton[href*="component=orion"]{background:linear-gradient(90deg,#b8860b,#f5c542 55%,#8a6408)!important;border-color:#ffe08a!important;box-shadow:0 0 8px rgba(245,197,66,.55)!important}
-html body #menuTable li a.menubutton[href*="component=orion"] .textlabel{color:#1a1200!important;font-weight:800!important;text-shadow:0 1px 0 rgba(255,240,180,.6)!important}
+html body #menuTable li a.menubutton[href*="component=orion"]{background:linear-gradient(180deg,rgba(214,170,74,.55) 0%,rgba(214,170,74,.55) 50%,rgba(146,108,32,.5) 50%,rgba(110,80,22,.45) 100%)!important;border-color:rgba(240,206,128,.45)!important;box-shadow:0 0 6px rgba(214,170,74,.22),inset 0 1px 0 rgba(255,236,180,.25)!important}
+html body #menuTable li a.menubutton[href*="component=orion"]:hover{filter:brightness(1.12)}
+/*2.0.64 antes:*/html body #menuTable li a.menubutton.dk_old_orion{box-shadow:0 0 8px rgba(245,197,66,.55)!important}
+html body #menuTable li a.menubutton[href*="component=orion"] .textlabel{color:#fff4d6!important;font-weight:800!important;text-shadow:0 1px 2px rgba(0,0,0,.55)!important}
 html body #menuTable li .menu_icon{border-radius:7px;background:rgba(154,52,18,.3)}
 html body #resources{background:linear-gradient(180deg,rgba(15,23,42,.85),rgba(11,18,32,.85))!important;border:1px solid var(--dk-line)!important;border-radius:12px!important}
 html body #bar{background:linear-gradient(90deg,rgba(11,18,32,.92),rgba(15,23,42,.92))!important;border-bottom:1px solid var(--dk-line)!important}
@@ -1615,6 +2073,7 @@ class OGLight
                 ntfyTopic: '',
                 telegramToken: '',
                 telegramChat: '',
+                discordWebhook: '',
                 phoneNotifyMinutes: 1,
                 phoneNotifyOnSend: true,
                 phoneAttackAlert: true,
@@ -4360,7 +4819,7 @@ class LangManager extends Manager
             fleetsaveSpreadMoons:"Copiar estas definições para todas as luas",
             spyIndicatorDelay:"Indicador de espiado há pouco (min)",
             OGLFeedTab:"Mostrar novidades do 404 COMMAND",
-            attackAlertPolling:"Verificar ataques a caminho a cada ~90 s",
+            attackAlertPolling:"Verificar ataques a caminho a cada 60-90 s",
             autoNotifyExpeditions:"Avisar quando as expedições voltam",
             smartCargo:"Raids: escolher cargueiros automaticamente",
             smartCargoTT:"<ul><li>Ao atacar pela tabela de espionagem ou pela lista de inativos</li><li>Escolhe entre cargueiros pequenos e grandes conforme o que há no planeta</li><li>Primeiro a frota mais rápida que leva o saque todo, depois a que gasta menos deutério</li></ul>",
@@ -4370,6 +4829,8 @@ class LangManager extends Manager
             ntfyTopicTT:"<ul><li>Instala a app ntfy no telemóvel e subscreve um tópico com um nome difícil de adivinhar</li><li>Escreve aqui o mesmo nome</li><li>O aviso antes da chegada é agendado no ntfy: chega mesmo com o PC desligado</li></ul>",
             telegramToken:"Telegram: token do bot",
             telegramTokenTT:"Token dado pelo @BotFather (ex. 123456:ABC...)",
+            discordWebhook:"Discord: webhook",
+            discordWebhookTT:"<ul><li>No Discord: Definições do canal › Integrações › Webhooks › Novo webhook › Copiar URL</li><li>Cola aqui o URL (fica guardado só no teu browser)</li><li>Recebes no canal os mesmos avisos do telemóvel: ataques, fleet-save, resumo diário, Happy Hour</li></ul>",
             telegramChat:"Telegram: chat id",
             telegramChatTT:"<ul><li>O teu chat id (o @userinfobot diz-te qual é)</li><li>Envia primeiro uma mensagem ao teu bot</li><li>O aviso antes da chegada só sai com um separador do jogo aberto</li></ul>",
             phoneNotifyMinutes:"Avisar X min antes",
@@ -4382,7 +4843,7 @@ class LangManager extends Manager
             dailySummaryHour:"Resumo diário: hora (0-23)",
             phoneNotifyTest:"Enviar teste",
             autoNotifyExpeditionsTT:"<ul><li>Acrescenta uma notificação do browser para cada expedição a regressar</li><li>Funciona com a lista de eventos (em qualquer página, ou com 'Verificar ataques a caminho' ligado)</li></ul>",
-            attackAlertPollingTT:"<ul><li>Atualiza a lista de eventos a cada 75-105 s com este separador aberto</li><li>Precisa disto para o alarme de ataque sem mudar de página</li><li>Só lê: nunca envia nada</li></ul>",
+            attackAlertPollingTT:"<ul><li>Atualiza a lista de eventos a cada 60-90 s (aleatório) com este separador aberto</li><li>Precisa disto para o alarme de ataque sem mudar de página</li><li>Só lê: nunca envia nada</li></ul>",
         };
 
         this.fr =
@@ -6599,7 +7060,7 @@ class TopbarManager extends Manager
             'expeditionValue', 'expeditionRandomSystem', 'expeditionRedirect', 'expeditionSimpleKeys', 'expeditionFillSmall', 'autoNotifyExpeditions', 'expeditionBigShips',
             'expeditionShipRatio', 'ignoreExpeShipsLoss', 'ignoreConsumption',
             'orionWarnLithium', 'orionScanLimit', 'orionBestAnomaly', 'orionShowCard',
-            'ntfyTopic', 'telegramToken', 'telegramChat', 'phoneNotifyMinutes', 'phoneNotifyOnSend', 'phoneAttackAlert', 'phoneFleetsave', 'phoneFleetsaveDeploy', 'dailySummary', 'dailySummaryHour', 'phoneNotifyTest',
+            'ntfyTopic', 'telegramToken', 'telegramChat', 'discordWebhook', 'phoneNotifyMinutes', 'phoneNotifyOnSend', 'phoneAttackAlert', 'phoneFleetsave', 'phoneFleetsaveDeploy', 'dailySummary', 'dailySummaryHour', 'phoneNotifyTest',
             'displaySpyTable', 'autoCleanReports', 'autoCleanCounterSpies', 'spyTableMSU',
             'ptreTeamKey', 'ptreLogs',
             'settingsSync', 'manageData', 'debugMode',
@@ -6801,13 +7262,13 @@ class TopbarManager extends Manager
                     if(this.ogl.db.options[opt] == index) selectOption.selected = true;
                 });
             }
-            else if(opt == 'ntfyTopic' || opt == 'telegramToken' || opt == 'telegramChat')
+            else if(opt == 'ntfyTopic' || opt == 'telegramToken' || opt == 'telegramChat' || opt == 'discordWebhook')
             {
-                const placeholders = { ntfyTopic:'cmd-ogame-x7k2', telegramToken:'123456:ABC...', telegramChat:'123456789' };
-                const input = Util.addDom('input', { type:opt == 'telegramToken' ? 'password' : 'text', placeholder:placeholders[opt], value:this.ogl.db.options[opt] || '', parent:label,
+                const placeholders = { ntfyTopic:'cmd-ogame-x7k2', telegramToken:'123456:ABC...', telegramChat:'123456789', discordWebhook:'https://discord.com/api/webhooks/...' };
+                const input = Util.addDom('input', { type:(opt == 'telegramToken' || opt == 'discordWebhook') ? 'password' : 'text', placeholder:placeholders[opt], value:this.ogl.db.options[opt] || '', parent:label,
                     oninput:() => { this.ogl.db.options[opt] = input.value.trim(); },
-                    onfocus:() => { if(opt == 'telegramToken') input.type = 'text'; },
-                    onblur:() => { if(opt == 'telegramToken') input.type = 'password'; }
+                    onfocus:() => { if(opt == 'telegramToken' || opt == 'discordWebhook') input.type = 'text'; },
+                    onblur:() => { if(opt == 'telegramToken' || opt == 'discordWebhook') input.type = 'password'; }
                 });
             }
             else if(opt == 'phoneNotifyTest')
@@ -18043,7 +18504,7 @@ class MovementManager extends Manager
                 {
                     $.ajax({ url:eventlistLink, success:function() {} });
                     poll();
-                }, 75000 + Math.floor(Math.random() * 30000));
+                }, 60000 + Math.floor(Math.random() * 30001)); // 2.0.64: aleatório entre 60 e 90 s (continua desligado por defeito)
             };
 
             poll();
@@ -18428,7 +18889,7 @@ class MovementManager extends Manager
     phoneConfigured()
     {
         const o = this.ogl.db.options;
-        return !!(o.ntfyTopic || (o.telegramToken && o.telegramChat));
+        return !!(o.ntfyTopic || (o.telegramToken && o.telegramChat) || /^https:\/\/(discord|discordapp)\.com\/api\/webhooks\//.test(o.discordWebhook || ''));
     }
 
     phoneClock(serverMs)
@@ -18458,6 +18919,9 @@ class MovementManager extends Manager
             });
         }
 
+        // 2.0.64 · Discord (webhook): só envia na hora (o Discord não agenda); os avisos agendados vão na fila do telemóvel
+        if(/^https:\/\/(discord|discordapp)\.com\/api\/webhooks\//.test(o.discordWebhook || '') && !delayed) this.sendDiscord(text, urgent);
+
         if(o.telegramToken && o.telegramChat)
         {
             if(delayed)
@@ -18470,6 +18934,25 @@ class MovementManager extends Manager
                 this.sendTelegram(text);
             }
         }
+    }
+
+    sendDiscord(text, urgent)
+    {
+        const o = this.ogl.db.options;
+        if(!/^https:\/\/(discord|discordapp)\.com\/api\/webhooks\//.test(o.discordWebhook || '')) return;
+        try
+        {
+            GM_xmlhttpRequest(
+            {
+                method:'POST',
+                url:o.discordWebhook,
+                headers:{ 'Content-Type':'application/json' },
+                data:JSON.stringify({ username:'404 COMMAND', content:(urgent ? '🚨 ' : '') + String(text).slice(0, 1900), allowed_mentions:{ parse:[] } }),
+                onload:response => { if(response.status >= 300) console.warn('404 discord', response.status, response.responseText); },
+                onerror:error => console.warn('404 discord error', error)
+            });
+        }
+        catch(e) {}
     }
 
     sendTelegram(text)
@@ -19882,7 +20365,8 @@ class ShortcutManager extends Manager
                 ShortcutManager.dkSimpleStyle = true;
                 GM_addStyle(`.ogl_shortcut.dk_simpleL,.ogl_shortcut.dk_simpleEnter{min-width:64px!important;min-height:64px!important;font-size:26px!important;border-radius:12px!important;display:flex!important;align-items:center;justify-content:center}
                     .ogl_shortcut.dk_simpleEnter .material-icons{font-size:32px!important}
-                    .ogl_shortcut.dk_simpleL{background:#16a34a!important;color:#fff!important;box-shadow:0 0 10px rgba(22,163,74,.7)!important;font-weight:800}
+                    .ogl_shortcut.dk_simpleL{background:linear-gradient(180deg,rgba(74,222,128,.55) 0%,rgba(74,222,128,.55) 50%,rgba(21,128,61,.6) 50%,rgba(20,83,45,.6) 100%)!important;border:1px solid rgba(134,239,172,.4)!important;color:#f0fdf4!important;text-shadow:0 1px 2px rgba(0,0,0,.5);box-shadow:0 0 6px rgba(34,197,94,.25)!important;font-weight:800}
+                    .ogl_shortcut.dk_simpleL:hover{filter:brightness(1.12)}
                     .ogl_shortcut.dk_simpleEnter{background:#ea580c!important;color:#fff!important;box-shadow:0 0 10px rgba(234,88,12,.7)!important}`);
             }
         }
@@ -32776,6 +33260,15 @@ const CmdVersion =
 {
     LOG:
     [
+        { v:'2.0.64', date:'28/12/2026', changes:
+          [
+            '📋 Novo painel «Hoje» (menu da esquerda ou tecla H): filas paradas por planeta, armazéns cheios ou a encher, energia negativa, comida a 0, recompensas do SAI e espaços de expedição livres — 1 clique leva lá.',
+            '✨ Efeito de recolha: quando o MSU de hoje sobe, os recursos voam até ao quadrado do MSU e aparece «+X MSU».',
+            '💬 Avisos também no Discord (Definições › telemóvel › Discord: webhook): os mesmos avisos do ntfy/Telegram.',
+            '⏱ «Verificar ataques a caminho» passa a ser aleatório entre 60 e 90 s (continua desligado por defeito).',
+            '🎨 Botão SAI em dourado de 2 tons, mais suave; tecla L das expedições em verde de 2 tons, mais suave.',
+            '☁ 404 Nuvem automática: definições, PNA, ganhos, anomalias, alvos marcados e espionagem ficam guardados pela folha da aliança — sem chaves nem códigos; instalas o 404 noutro aparelho e os teus dados aparecem sozinhos.',
+          ]},
         { v:'2.0.63', date:'28/12/2026', changes:
           [
             '🛠️ Correções da 2.0.62: avisos de expiração passam a ler a página de oficiais/inventário certa e só avisam boosters (os oficiais já tinham aviso próprio).',
