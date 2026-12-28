@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.64
+// @version         2.0.65
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND (aliança 404 · Fleet Not Found, baseado no OGLight 5.4.3, MIT): expedições, amortização em MSU, alvos e espionagem, simulador, comparador da aliança e partilha diária com a folha da aliança
@@ -519,7 +519,7 @@ try
                 const hrs = Math.max(0, (now - (p.lastRefresh || now)) / 36e5);
                 RES.forEach(([k, label, pk, sk, comp]) =>
                 {
-                    const cap = +p[sk] || 0, prod = +p[pk] || 0;
+                    const lvSt = parseInt(p[{ metalStorage:22, crystalStorage:23, deutStorage:24 }[sk]]); const capLv = isNaN(lvSt) ? 0 : 5000 * Math.floor(2.5 * Math.exp(20 * lvSt / 33)); const cap = Math.max(+p[sk] || 0, capLv), prod = +p[pk] || 0; // 2.0.65: armazém calculado pelo nível (o valor guardado só se atualiza ao abrir Recursos)
                     if(!cap) return;
                     const have = Math.min((+p[k] || 0) + prod * hrs, Math.max(cap, +p[k] || 0));
                     if(have >= cap) add('red', '📦', who, `${label} <b>cheio</b> (${fmt(have)} / ${fmt(cap)}) — a produção desse recurso parou`, url(comp, p.id), 2);
@@ -635,8 +635,10 @@ try
                     li.id = 'dk_todayMenu';
                     li.innerHTML = `<span class="menu_icon"><a class="tooltipRight" title="Hoje: o que precisa de ti (tecla H)" href="#"><i class="material-icons" style="color:#fb923c">today</i></a></span><a class="menubutton" href="#"><span class="textlabel">📋 Hoje</span></a>`;
                     li.querySelectorAll('a').forEach(a => a.addEventListener('click', (e) => { e.preventDefault(); open(); }));
-                    menu.prepend(li);
+                    menu.append(li);
                 }
+                // 2.0.65: Hoje e Nuvem ficam no fim do menu, depois do PTRE
+                if(menu) { const t = document.getElementById('dk_todayMenu'), c = document.getElementById('dk_cloudMenu'); if(t && menu.lastElementChild !== t && menu.lastElementChild !== c) menu.append(t); if(c && t && t.nextElementSibling !== c) t.after(c); }
                 badge();
             }
             catch(e) {}
@@ -868,7 +870,14 @@ try
             try
             {
                 const menu = document.querySelector('#menuTable');
-                if(!menu || document.getElementById('dk_cloudMenu')) return;
+                if(menu && document.getElementById('dk_cloudMenu'))
+                {
+                    // 2.0.65: mantém Hoje + Nuvem no fim do menu (depois do PTRE, que entra mais tarde)
+                    const t = document.getElementById('dk_todayMenu'), c = document.getElementById('dk_cloudMenu');
+                    if(menu.lastElementChild !== c) { if(t) { menu.append(t); t.after(c); } else menu.append(c); }
+                    return;
+                }
+                if(!menu) return;
                 const s = st();
                 const li = document.createElement('li');
                 li.id = 'dk_cloudMenu';
@@ -882,7 +891,7 @@ try
                     try { W.fadeBox?.((s2.bad ? '⚠ ' : '✅ ') + '404 Nuvem: ' + s2.last, !!s2.bad); } catch(e2) {}
                 }));
                 const today = document.getElementById('dk_todayMenu');
-                if(today) today.after(li); else menu.prepend(li);
+                if(today) { menu.append(today); today.after(li); } else menu.append(li);
             }
             catch(e) {}
         };
@@ -33260,6 +33269,11 @@ const CmdVersion =
 {
     LOG:
     [
+        { v:'2.0.65', date:'28/12/2026', changes:
+        [
+            '📋 Hoje e ☁ Nuvem passam para o fim do menu, depois do PTRE.',
+            '📋 Hoje: o tamanho dos armazéns é calculado pelo nível — já não diz «cheio» com valores antigos.',
+        ] },
         { v:'2.0.64', date:'28/12/2026', changes:
           [
             '📋 Novo painel «Hoje» (menu da esquerda ou tecla H): filas paradas por planeta, armazéns cheios ou a encher, energia negativa, comida a 0, recompensas do SAI e espaços de expedição livres — 1 clique leva lá.',
