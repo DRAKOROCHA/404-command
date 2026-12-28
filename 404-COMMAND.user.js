@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.61
+// @version         2.0.63
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND (aliança 404 · Fleet Not Found, baseado no OGLight 5.4.3, MIT): expedições, amortização em MSU, alvos e espionagem, simulador, comparador da aliança e partilha diária com a folha da aliança
@@ -176,6 +176,272 @@ try
     GM_addStyle(`.ogl_shortcuts .ogl_shortcut[data-key-id=galaxyDiscovery],.ogl_shortcut[data-key-id=galaxyDiscovery]{background:linear-gradient(180deg,#a855f7 0%,#a855f7 50%,#5b21b6 50%,#3b0f7a 100%)!important;border-color:#2e1065!important;color:#b8b8c0!important;text-shadow:0 1px 1px #000!important}
 .ogl_shortcut[data-key-id=galaxyDiscovery] *,.ogl_shortcut[data-key-id=galaxyDiscovery]:after,.ogl_shortcut[data-key-id=galaxyDiscovery]:before{color:#b8b8c0!important}
 .ogl_shortcut[data-key-id=galaxyDiscovery]:hover{filter:brightness(1.15)}`);
+}
+catch(e) {}
+
+// 2.0.62 · ⏰ Avisos de expiração de oficiais e boosters: lê as páginas de oficiais/inventário/loja
+// quando TU as abres, guarda as datas de fim e avisa quando faltam menos de 72 h (ou quando expira).
+// Só lê e avisa — não renova, não compra, não gasta Matéria Negra.
+try
+{
+    (function()
+    {
+        const KEY = 'dkExpiryV1';
+        const load = () => { try { return JSON.parse(GM_getValue(KEY, '{}')) || {}; } catch(e) { return {}; } };
+        const save = (db) => { try { GM_setValue(KEY, JSON.stringify(db)); } catch(e) {} };
+        const OFF = /(Comandante|Almirante|Engenheiro|Ge[oó]logo|Tecnocrata|Commander|Admiral|Engineer|Geologist|Technocrat)/;
+        const BOOST = /\+\s?\d+\s?%[^.]{0,40}?(Metal|Cristal|Deut[ée]rio|Energia|Expedi|Pesquisa|Constru|Produ|Frota)/i;
+        const ACTIVE = /(ativo|activo|restam|restante|ainda|expira|termina|em vigor|active|remaining)/i;
+        const parseWhen = (txt, now) =>
+        {
+            const dm = txt.match(/(\d{1,2})[.\/](\d{1,2})[.\/](\d{4})(?:[^\d]{0,6})(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+            if(dm) { const d = new Date(+dm[3], +dm[2] - 1, +dm[1], +dm[4], +dm[5], +(dm[6] || 0)); if(!isNaN(d) && d.getTime() > now - 864e5) return d.getTime(); }
+            const cm = txt.match(/(?:(\d+)\s*d\s*)?(\d{1,2}):(\d{2}):(\d{2})/);
+            if(cm) return now + (((+cm[1] || 0) * 86400) + (+cm[2]) * 3600 + (+cm[3]) * 60 + (+cm[4])) * 1000;
+            let ms = 0, ok = false;
+            const grab = (re, mult) => { const m = txt.match(re); if(m) { ms += (+m[1]) * mult; ok = true; } };
+            grab(/(\d+)\s*dias?\b/, 864e5); grab(/(\d+)\s*d\b/, 864e5); grab(/(\d+)\s*h\b/, 36e5); grab(/(\d+)\s*min\b/, 6e4); grab(/(\d+)\s*s\b/, 1e3);
+            return (ok && ms > 0) ? now + ms : 0;
+        };
+        const scan = () =>
+        {
+            try
+            {
+                if(!/(page|component)=(premium|shop|inventory)/.test(location.href)) return;
+                const now = Date.now(), db = load();
+                let changed = false;
+                document.querySelectorAll('div,li,td,section,article').forEach(el =>
+                {
+                    if(el.children.length > 14) return;
+                    const t = (el.textContent || '').replace(/\s+/g, ' ').trim();
+                    if(t.length < 8 || t.length > 400 || !ACTIVE.test(t)) return;
+                    // oficiais já têm aviso próprio (painel MN/oficiais) — aqui só boosters, para não avisar a dobrar
+                    if(t.match(OFF)) return;
+                    const mo = null, mb = t.match(BOOST);
+                    if(!mb) return;
+                    // só o elemento mais interior que tem o texto (evita apanhar a data de outro item no contentor)
+                    if(Array.from(el.children).some(c => { const ct = (c.textContent || '').replace(/\s+/g, ' '); return ACTIVE.test(ct) && BOOST.test(ct); })) return;
+                    const exp = parseWhen(t, now);
+                    if(!exp) return;
+                    const label = mo ? mo[1] : t.slice(0, 42);
+                    const key = label.toLowerCase();
+                    if(!db[key] || Math.abs((db[key].expiry || 0) - exp) > 6e4) { db[key] = { label, expiry: exp, seen: now }; changed = true; }
+                });
+                if(changed) save(db);
+            }
+            catch(e) {}
+        };
+        const fmtLeft = (ms) => { const s = Math.max(0, Math.round(ms / 1e3)), d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60); return d > 0 ? `${d}d ${h}h` : h > 0 ? `${h}h ${m}m` : `${m}m`; };
+        const warn = () =>
+        {
+            try
+            {
+                const db = load(), now = Date.now(), dayKey = new Date().toISOString().slice(0, 10);
+                const due = Object.values(db).filter(x => x.expiry && x.expiry - now < 72 * 36e5 && x.expiry - now > -864e5);
+                if(!due.length) return;
+                let warned = {}; try { warned = JSON.parse(GM_getValue('dkExpiryWarn', '{}')) || {}; } catch(e) {}
+                const fresh = due.filter(x => warned[x.label] !== dayKey + '|' + x.expiry);
+                if(!fresh.length) return;
+                fresh.forEach(x => warned[x.label] = dayKey + '|' + x.expiry);
+                try { GM_setValue('dkExpiryWarn', JSON.stringify(warned)); } catch(e) {}
+                const parts = fresh.map(x => x.expiry > now ? `${x.label} acaba em ${fmtLeft(x.expiry - now)}` : `${x.label} EXPIROU`);
+                const msg = `⏰ ${parts.join(' · ')} — renova a tempo se quiseres manter o bónus.`;
+                try { GM_notification({ title:'404 · Expirações', text:msg, timeout:20000 }); } catch(e) {}
+                if(document.getElementById('dk_expiry_box')) return;
+                const box = document.createElement('div');
+                box.id = 'dk_expiry_box';
+                box.textContent = msg + ' (clica para fechar)';
+                box.style.cssText = 'position:fixed;top:10px;left:50%;transform:translateX(-50%);z-index:100003;background:linear-gradient(90deg,#b45309,#dc2626);color:#fff;font:700 14px system-ui,sans-serif;padding:10px 18px;border-radius:8px;box-shadow:0 0 20px rgba(220,38,38,.6);cursor:pointer;max-width:92vw;text-align:center';
+                box.onclick = () => box.remove();
+                document.body?.append(box);
+                setTimeout(() => box.remove(), 30000);
+            }
+            catch(e) {}
+        };
+        const go = () => { setTimeout(scan, 3500); setTimeout(warn, 5000); setInterval(warn, 300000); };
+        if(document.readyState === 'complete') go(); else window.addEventListener('load', go);
+    })();
+}
+catch(e) {}
+
+// 2.0.62 · 🔭 Histórico de Falange: regista as frotas que as TUAS falanges mostram (origem → destino,
+// hora exata de chegada) num histórico consultável pelo botão «🔭 Falange». Só regista o que tu vês —
+// não lança falanges nem faz pedidos ao jogo.
+try
+{
+    (function()
+    {
+        const KEY = 'dkPhalanxV1';
+        const load = () => { try { return JSON.parse(GM_getValue(KEY, '[]')) || []; } catch(e) { return []; } };
+        const save = (a) => { try { GM_setValue(KEY, JSON.stringify(a.slice(0, 300))); } catch(e) {} };
+        const root = () =>
+        {
+            if(/component=phalanx/.test(location.search)) return document;
+            const dlgs = document.querySelectorAll('.ui-dialog,.dialog,[role=dialog]');
+            for(const d of dlgs) if(/falange/i.test(d.textContent || '')) return d;
+            return null;
+        };
+        const parseRow = (el) =>
+        {
+            const t = (el.textContent || '').replace(/\s+/g, ' ').trim();
+            if(t.length < 12 || t.length > 600) return null;
+            const coords = t.match(/\d{1,3}:\d{1,3}:\d{1,2}/g) || [];
+            if(!coords.length) return null;
+            const now = Date.now();
+            let arrival = 0;
+            const at = el.querySelector ? el.querySelector('[data-arrival-time],[data-time]') : null;
+            const av = at && (at.getAttribute('data-arrival-time') || at.getAttribute('data-time'));
+            if(av && +av > 1e9) arrival = +av * 1000;
+            if(!arrival) { const dm = t.match(/(\d{1,2})[.\/](\d{1,2})[.\/](\d{4})[^\d]{0,6}(\d{1,2}):(\d{2}):(\d{2})/); if(dm) arrival = new Date(+dm[3], +dm[2] - 1, +dm[1], +dm[4], +dm[5], +dm[6]).getTime(); }
+            if(!arrival) { const cm = t.match(/\b(\d{1,2}):(\d{2}):(\d{2})\b/); if(cm) { const d = new Date(); d.setHours(+cm[1], +cm[2], +cm[3], 0); let ts = d.getTime(); if(ts < now - 36e5) ts += 864e5; arrival = ts; } }
+            if(!arrival) { let ms = 0, ok = false; const g = (re, k) => { const m = t.match(re); if(m) { ms += (+m[1]) * k; ok = true; } }; g(/(\d+)\s*d\b/, 864e5); g(/(\d+)\s*h\b/, 36e5); g(/(\d+)\s*m\b/, 6e4); g(/(\d+)\s*s\b/, 1e3); if(ok && ms > 0) arrival = now + ms; }
+            if(!arrival || arrival < now - 36e5) return null;
+            const img = el.querySelector ? el.querySelector('img[title],img[alt]') : null;
+            const mission = img ? (img.getAttribute('title') || img.getAttribute('alt') || '') : '';
+            return { seen: now, from: coords[0], to: coords[1] || '', arrival, mission, txt: t.slice(0, 140) };
+        };
+        const harvest = () =>
+        {
+            try
+            {
+                const r = root(); if(!r) return;
+                const rows = r.querySelectorAll('tr,.fleetRow,[class*="fleet" i]');
+                if(!rows.length) return;
+                const db = load();
+                let added = 0;
+                rows.forEach(row =>
+                {
+                    const e = parseRow(row);
+                    if(!e) return;
+                    if(!db.some(x => x.from === e.from && x.to === e.to && Math.abs(x.arrival - e.arrival) < 90000)) { db.unshift(e); added++; }
+                });
+                if(added) { save(db); const n = document.getElementById('dk_phx_count'); if(n) n.textContent = load().length; }
+            }
+            catch(e) {}
+        };
+        const esc = (v) => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' })[c]);
+        const hh = (ts) => new Date(ts).toLocaleString('pt-PT', { day:'2-digit', month:'2-digit', hour:'2-digit', minute:'2-digit', second:'2-digit' });
+        const mount = () =>
+        {
+            try
+            {
+                if(!/component=(phalanx|movement|galaxy)/.test(location.search)) return;
+                if(document.getElementById('dk_phx_btn')) return;
+                const btn = document.createElement('button');
+                btn.id = 'dk_phx_btn';
+                btn.innerHTML = `🔭 Falange (<span id="dk_phx_count">${load().length}</span>)`;
+                btn.style.cssText = 'position:fixed;right:10px;bottom:10px;z-index:100002;background:rgba(0,20,30,.9);color:#7fe7ff;border:1px solid #00e5ff;border-radius:6px;padding:7px 12px;font:700 12px system-ui,sans-serif;cursor:pointer';
+                const panel = document.createElement('div');
+                panel.id = 'dk_phx_panel';
+                panel.style.cssText = 'position:fixed;right:10px;bottom:52px;z-index:100002;width:min(430px,94vw);max-height:60vh;overflow:auto;background:rgba(5,12,18,.97);color:#d7f6ff;border:1px solid #00e5ff;border-radius:8px;padding:10px 12px;font:12px system-ui,sans-serif;display:none';
+                btn.onclick = () =>
+                {
+                    if(panel.style.display !== 'none') { panel.style.display = 'none'; return; }
+                    const db = load().slice().sort((a, b) => a.arrival - b.arrival);
+                    panel.innerHTML = '<b>🔭 Histórico de Falange</b> — frotas vistas nas tuas falanges<br>' + (db.length ? db.map(x => `<div style="margin:6px 0;border-bottom:1px solid #123644;padding-bottom:5px"><b>${esc(x.from)} → ${esc(x.to || '?')}</b> · chega <b>${hh(x.arrival)}</b>${x.mission ? ' · ' + esc(x.mission) : ''}<br><span style="color:#8fb7c4">${esc(x.txt)}</span></div>`).join('') : '<i>Sem registos ainda — abre uma falange e eu guardo o que vires.</i>') + '<button id="dk_phx_clear" style="margin-top:6px;background:#3b0f2a;color:#ffb3c1;border:1px solid #ff4d6d;border-radius:5px;padding:4px 10px;cursor:pointer">Limpar histórico</button>';
+                    panel.style.display = 'block';
+                    const c = document.getElementById('dk_phx_clear'); if(c) c.onclick = () => { save([]); panel.style.display = 'none'; const n = document.getElementById('dk_phx_count'); if(n) n.textContent = '0'; };
+                };
+                document.body?.append(btn, panel);
+            }
+            catch(e) {}
+        };
+        const go = () => { setTimeout(() => { mount(); harvest(); }, 2500); setInterval(harvest, 20000); };
+        if(document.readyState === 'complete') go(); else window.addEventListener('load', go);
+    })();
+}
+catch(e) {}
+
+// 2.0.62 · 🛰️ Gestão de relatórios de espionagem: barra de ferramentas nas mensagens — ordenar por
+// data ou por saque, filtrar por MSU mínimo e exportar CSV. Só mexe na vista e nos teus dados locais;
+// não apaga mensagens, não espia, não envia nada.
+try
+{
+    (function()
+    {
+        if(!/page=messages|component=messages/.test(location.href)) return;
+        const NUM = (s) => { const m = (s || '').replace(/\./g, '').match(/\d+/); return m ? +m[0] : 0; };
+        const parseItem = (el) =>
+        {
+            const t = (el.textContent || '').replace(/\s+/g, ' ');
+            const coords = (t.match(/\d{1,3}:\d{1,3}:\d{1,2}/) || [''])[0];
+            let ts = 0;
+            const dm = t.match(/(\d{1,2})[.\/](\d{1,2})[.\/](\d{4})[^\d]{0,6}(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+            if(dm) ts = new Date(+dm[3], +dm[2] - 1, +dm[1], +dm[4], +dm[5], +(dm[6] || 0)).getTime();
+            const res = (name) =>
+            {
+                const m = t.match(new RegExp(name + '\\s*:?\\s*([\\d.,]+)\\s*(kM|Mrd|Bn|G|M|K|k)?(?![a-z])'));
+                if(!m) return 0;
+                const u = m[2] || '', raw = m[1];
+                if(!u) return NUM(raw);
+                const v = parseFloat(raw.replace(/\./g, '').replace(',', '.')) || 0;
+                return Math.round(v * ({ K:1e3, k:1e3, M:1e6, kM:1e9, Mrd:1e9, Bn:1e9, G:1e9 })[u]);
+            };
+            const metal = res('Metal'), cristal = res('Cristal'), deut = res('Deut[ée]rio');
+            let r = [3, 2, 1]; try { r = String((typeof ogl !== 'undefined' && ogl?.db?.options?.msu) || '3:2:1').split(':').map(Number); } catch(e) {}
+            const msu = metal + cristal * (r[0] / (r[1] || 1)) + deut * (r[0] / (r[2] || 1));
+            return { el, coords, ts, metal, cristal, deut, total: Math.round(msu) };
+        };
+        const items = () => Array.from(document.querySelectorAll('[data-msg-id],li.msg,.msg')).filter(el => /espionagem/i.test(el.textContent || '') || /espionage/i.test(el.className || ''));
+        let cache = [];
+        const refresh = () =>
+        {
+            cache = items().map(parseItem);
+            const c = document.getElementById('dk_spy_info');
+            if(c) c.textContent = `${cache.length} relatórios · ${cache.filter(x => x.total > 0).length} com recursos lidos (abre um relatório para eu ler os recursos dele)`;
+        };
+        const BTN = 'background:rgba(0,40,55,.9);color:#7fe7ff;border:1px solid #00e5ff;border-radius:5px;padding:4px 9px;cursor:pointer;font:700 11px system-ui,sans-serif';
+        const bar = () =>
+        {
+            try
+            {
+                if(document.getElementById('dk_spy_bar')) return;
+                const list = items(); if(!list.length) return;
+                const first = list[0];
+                const div = document.createElement('div');
+                div.id = 'dk_spy_bar';
+                div.style.cssText = 'margin:8px 0;padding:8px 10px;background:rgba(0,20,30,.9);border:1px solid #00e5ff;border-radius:8px;color:#d7f6ff;font:12px system-ui,sans-serif;display:flex;gap:6px;flex-wrap:wrap;align-items:center;position:relative;z-index:50';
+                div.innerHTML = `<b>🛰️ 404 Relatórios</b> <span id="dk_spy_info"></span>
+                    <button data-a="date" style="${BTN}">⇅ Data</button>
+                    <button data-a="loot" style="${BTN}">💰 Saque</button>
+                    <input data-a="min" type="number" placeholder="MSU mín." style="width:92px;background:#02131c;color:#d7f6ff;border:1px solid #00e5ff;border-radius:5px;padding:4px 6px">
+                    <button data-a="filter" style="${BTN}">Filtrar</button>
+                    <button data-a="csv" style="${BTN}">⬇ CSV</button>
+                    <button data-a="reset" style="${BTN}">↺ Repor</button>`;
+                first.parentElement?.insertBefore(div, first);
+                div.addEventListener('click', (ev) =>
+                {
+                    const b = ev.target.closest('button'); if(!b) return;
+                    const a = b.getAttribute('data-a');
+                    refresh();
+                    if(a === 'date' || a === 'loot')
+                    {
+                        const sorted = cache.slice().sort((x, y) => a === 'date' ? y.ts - x.ts : y.total - x.total);
+                        const parent = sorted[0]?.el.parentElement;
+                        if(parent) sorted.forEach(x => parent.appendChild(x.el));
+                    }
+                    else if(a === 'filter')
+                    {
+                        const min = +((div.querySelector('[data-a=min]') || {}).value || 0);
+                        cache.forEach(x => { x.el.style.display = (x.total > 0 && x.total < min) ? 'none' : ''; });
+                    }
+                    else if(a === 'reset') { cache.forEach(x => x.el.style.display = ''); }
+                    else if(a === 'csv')
+                    {
+                        const rows = [['data', 'coordenadas', 'metal', 'cristal', 'deuterio', 'total_msu'].join(';')].concat(cache.map(x => [x.ts ? new Date(x.ts).toLocaleString('pt-PT') : '', x.coords, x.metal, x.cristal, x.deut, x.total].join(';')));
+                        const url = URL.createObjectURL(new Blob(['\ufeff' + rows.join('\n')], { type:'text/csv' }));
+                        const aEl = document.createElement('a');
+                        aEl.href = url; aEl.download = 'relatorios-espionagem-404.csv'; aEl.click();
+                        setTimeout(() => URL.revokeObjectURL(url), 5000);
+                    }
+                });
+                refresh();
+            }
+            catch(e) {}
+        };
+        const go = () => { let n = 0; const iv = setInterval(() => { bar(); if(++n > 40) clearInterval(iv); }, 3000); document.addEventListener('click', () => setTimeout(refresh, 900), true); };
+        if(document.readyState === 'complete') go(); else window.addEventListener('load', go);
+    })();
 }
 catch(e) {}
 
@@ -32510,6 +32776,18 @@ const CmdVersion =
 {
     LOG:
     [
+        { v:'2.0.63', date:'28/12/2026', changes:
+          [
+            '🛠️ Correções da 2.0.62: avisos de expiração passam a ler a página de oficiais/inventário certa e só avisam boosters (os oficiais já tinham aviso próprio).',
+            '🛠️ Falange: horas de chegada lidas como hora do relógio (antes eram somadas como contagem decrescente) e texto do histórico protegido contra nomes com código.',
+            '🛠️ Relatórios de espionagem: a barra aparece na página de mensagens certa, lê valores abreviados (M/kM) e o filtro/ordenação usa MSU a sério.',
+          ]},
+        { v:'2.0.62', date:'28/12/2026', changes:
+          [
+            '⏰ Avisos de expiração de oficiais e boosters: o 404 lê as datas quando abres essas páginas e avisa-te quando faltam menos de 72 h.',
+            '🔭 Histórico de Falange: regista as frotas que as tuas falanges mostram, com a hora exata de chegada (botão «🔭 Falange»).',
+            '🛰️ Gestão de relatórios de espionagem: ordenar por data ou saque, filtrar por MSU mínimo e exportar CSV, nas mensagens.',
+          ]},
         { v:'2.0.61', date:'28/12/2026', changes:
           [
             '💎 Aviso de Happy Hour de Matéria Negra: quando o jogo mostra a promoção, aparece uma faixa roxa no topo e uma notificação (1x por promoção).',
