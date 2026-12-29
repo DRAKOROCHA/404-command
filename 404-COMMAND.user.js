@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.66
+// @version         2.0.67
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND (aliança 404 · Fleet Not Found, baseado no OGLight 5.4.3, MIT): expedições, amortização em MSU, alvos e espionagem, simulador, comparador da aliança e partilha diária com a folha da aliança
@@ -397,6 +397,9 @@ try
         {
             try
             {
+                // 2.0.67: só no separador Espionagem (aparecia nas Explorações sem servir para nada)
+                const tabNow = (document.querySelector('.innerTabItem.active .subTabName')?.textContent || '').trim();
+                if(!/espiona|espionage/i.test(tabNow)) { document.getElementById('dk_spy_bar')?.remove(); return; }
                 if(document.getElementById('dk_spy_bar')) return;
                 const list = items(); if(!list.length) return;
                 const first = list[0];
@@ -771,6 +774,115 @@ try
         };
         if(document.readyState === 'complete') go(); else window.addEventListener('load', go);
         try { ((typeof unsafeWindow !== 'undefined') ? unsafeWindow : window).dkFxBurst = burst; } catch(e) {}
+    })();
+}
+catch(e) {}
+
+// 2.0.67 · ✨ Expedições a voar: na página de Mensagens › Explorações, o que cada resultado trouxe
+// (naves, recursos, MN, itens, artefactos) sai do cartão e voa com rasto até ao quadrado do MSU,
+// que pulsa. Buraco negro: o cartão é engolido por um buraco negro animado. Cada mensagem anima
+// só uma vez (guarda os ids vistos). Só animação no ecrã — não mexe em nada do jogo.
+try
+{
+    (function()
+    {
+        if(!/component=messages|page=messages/.test(location.href)) return;
+        const SEEN = 'dkFxMsgSeen';
+        const KINDS = { res:'#38bdf8', ships:'#4ade80', dm:'#c084fc', item:'#f59e0b', art:'#eab308', xp:'#ec4899' };
+        const seen = (() => { try { return new Set(JSON.parse(localStorage.getItem(SEEN) || '[]')); } catch(e) { return new Set(); } })();
+        const keep = () => { try { localStorage.setItem(SEEN, JSON.stringify([...seen].slice(-3000))); } catch(e) {} };
+        const box = () => document.querySelector('.ogl_miniStats');
+        const reduce = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+        const CSS = `
+.dk_fxFly{position:fixed;left:0;top:0;z-index:100006;pointer-events:none;will-change:transform,opacity;border-radius:6px}
+.dk_fxFly.dk_fxGlow{filter:drop-shadow(0 0 6px var(--c)) drop-shadow(0 0 14px var(--c))}
+.dk_fxSpark{position:fixed;left:0;top:0;z-index:100005;width:6px;height:6px;border-radius:50%;pointer-events:none;background:var(--c);box-shadow:0 0 8px var(--c);will-change:transform,opacity}
+.ogl_miniStats.dk_fxHit2{animation:dkFxHit2 .5s ease-out}
+@keyframes dkFxHit2{0%{box-shadow:0 0 0 0 transparent}40%{box-shadow:0 0 0 5px var(--c),0 0 24px var(--c);transform:scale(1.035)}100%{box-shadow:0 0 0 0 transparent;transform:scale(1)}}
+.dk_bhWrap{position:absolute;inset:0;z-index:50;pointer-events:none;display:flex;align-items:center;justify-content:center;overflow:hidden;border-radius:inherit}
+.dk_bhHole{position:relative;width:20px;height:20px;border-radius:50%;background:radial-gradient(circle,#000 0 42%,#000 46%,transparent 47%);animation:dkBhGrow 2.6s ease-in-out forwards}
+.dk_bhHole:before{content:"";position:absolute;inset:-60%;border-radius:50%;background:conic-gradient(from 0deg,transparent,#f97316,#fde68a,#a855f7,transparent,#f97316,transparent);filter:blur(3px);mask:radial-gradient(circle,transparent 0 38%,#000 40% 58%,transparent 72%);-webkit-mask:radial-gradient(circle,transparent 0 38%,#000 40% 58%,transparent 72%);animation:dkBhSpin .7s linear infinite}
+.dk_bhHole:after{content:"";position:absolute;inset:-160%;border-radius:50%;background:radial-gradient(circle,rgba(168,85,247,.35),transparent 60%);animation:dkBhSpin 3s linear infinite reverse}
+@keyframes dkBhSpin{to{transform:rotate(360deg)}}
+@keyframes dkBhGrow{0%{transform:scale(.2);opacity:0}15%{opacity:1}55%{transform:scale(3.2)}85%{transform:scale(3.6)}100%{transform:scale(0);opacity:0}}
+.msg.dk_bhSuck .msgContent,.msg.dk_bhSuck .msgHead,.msg.dk_bhSuck .msgTitle,.msg.dk_bhSuck [class*=ogl_battle]{animation:dkBhSuck 1.6s .5s ease-in forwards;transform-origin:50% 50%}
+@keyframes dkBhSuck{0%{transform:none;opacity:1;filter:none}70%{transform:scale(.15) rotate(540deg);opacity:.6;filter:blur(1px) brightness(.6)}100%{transform:scale(0) rotate(720deg);opacity:0}}
+.msg.dk_bhBack .msgContent,.msg.dk_bhBack .msgHead,.msg.dk_bhBack .msgTitle,.msg.dk_bhBack [class*=ogl_battle]{animation:dkBhBack .5s ease-out}
+@keyframes dkBhBack{from{opacity:0;transform:scale(.9)}to{opacity:1;transform:none}}`;
+        const css = () => { if(!document.getElementById('dk_fxmsg_css')) { const st = document.createElement('style'); st.id = 'dk_fxmsg_css'; st.textContent = CSS; document.head.append(st); } };
+
+        const bez = (a, c, b, e) => (1 - e) * (1 - e) * a + 2 * (1 - e) * e * c + e * e * b;
+        const ease = k => k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+        const hit = (col) => { const b = box(); if(!b) return; b.style.setProperty('--c', col); b.classList.remove('dk_fxHit2'); void b.offsetWidth; b.classList.add('dk_fxHit2'); };
+
+        const fly = (icon, col, delay) =>
+        {
+            const b = box(); if(!b) return;
+            const r = icon.getBoundingClientRect(); if(!r.width || r.bottom < 0 || r.top > innerHeight) return;
+            const br = b.getBoundingClientRect();
+            const tx = br.left + br.width * 0.5, ty = br.top + br.height * 0.42;
+            const ox = r.left + r.width / 2, oy = r.top + r.height / 2;
+            const c = icon.cloneNode(true);
+            c.classList.add('dk_fxFly', 'dk_fxGlow'); c.style.setProperty('--c', col);
+            c.style.width = r.width + 'px'; c.style.height = r.height + 'px'; c.style.margin = '0';
+            c.style.transform = `translate(${r.left}px,${r.top}px)`;
+            document.body.append(c);
+            icon.style.transition = 'opacity .25s'; setTimeout(() => icon.style.opacity = '.25', delay);
+            const cx = (ox + tx) / 2 + (Math.random() - 0.5) * 160, cy = Math.min(oy, ty) - 80 - Math.random() * 120;
+            const t0 = performance.now() + delay, T = 850 + Math.random() * 300;
+            let lastSpark = 0;
+            const step = (now) =>
+            {
+                const k = Math.min(1, Math.max(0, (now - t0) / T)), e = ease(k);
+                const x = bez(ox, cx, tx, e), y = bez(oy, cy, ty, e), s = 1 - e * 0.7;
+                c.style.transform = `translate(${x - r.width / 2}px,${y - r.height / 2}px) scale(${s}) rotate(${e * 200}deg)`;
+                c.style.opacity = k > 0.9 ? (1 - k) * 10 : 1;
+                if(k > 0 && k < 0.95 && now - lastSpark > 45)
+                {
+                    lastSpark = now;
+                    const sp = document.createElement('div'); sp.className = 'dk_fxSpark'; sp.style.setProperty('--c', col);
+                    sp.style.transform = `translate(${x - 3}px,${y - 3}px)`; document.body.append(sp);
+                    sp.animate([{ opacity:.9, transform:`translate(${x - 3}px,${y - 3}px) scale(1)` }, { opacity:0, transform:`translate(${x - 3 + (Math.random() - .5) * 18}px,${y - 3 + 10}px) scale(.2)` }], { duration:420, easing:'ease-out' }).onfinish = () => sp.remove();
+                }
+                if(k < 1) requestAnimationFrame(step);
+                else { c.remove(); hit(col); setTimeout(() => { icon.style.opacity = ''; }, 300); }
+            };
+            requestAnimationFrame(step);
+        };
+
+        const blackHole = (msg) =>
+        {
+            const host = msg.querySelector('.msgContent:not(.ogl_hidden)')?.parentElement || msg;
+            if(getComputedStyle(msg).position === 'static') msg.style.position = 'relative';
+            const w = document.createElement('div'); w.className = 'dk_bhWrap'; w.innerHTML = '<div class="dk_bhHole"></div>';
+            msg.append(w); msg.classList.add('dk_bhSuck');
+            setTimeout(() => { w.remove(); msg.classList.remove('dk_bhSuck'); msg.classList.add('dk_bhBack'); setTimeout(() => msg.classList.remove('dk_bhBack'), 600); }, 2700);
+            void host;
+        };
+
+        const scan = () =>
+        {
+            if(!box()) return;
+            const list = [...document.querySelectorAll('.msg[data-msg-id]')].filter(m => !seen.has(m.dataset.msgId));
+            let delay = 0, changed = false;
+            list.forEach(m =>
+            {
+                const kind = [...m.classList].find(c => c.startsWith('dk_m_'))?.slice(5);
+                if(!kind) return; // o 404 ainda não classificou esta mensagem — tenta na próxima volta
+                const r = m.getBoundingClientRect(); if(r.bottom < 0 || r.top > innerHeight) return; // só as que estão à vista
+                seen.add(m.dataset.msgId); changed = true;
+                if(reduce) return;
+                if(kind == 'bh') { setTimeout(() => blackHole(m), delay); delay += 900; return; }
+                const col = KINDS[kind]; if(!col) return;
+                const icons = [...m.querySelectorAll('.ogl_icon')].filter(i => !i.classList.contains('ogl_resultType') && i.offsetParent).slice(0, 12);
+                icons.forEach((ic, j) => fly(ic, col, delay + j * 70));
+                if(icons.length) delay += 350 + icons.length * 50;
+            });
+            if(changed) keep();
+        };
+        const go = () => { css(); setInterval(scan, 900); window.addEventListener('scroll', () => { clearTimeout(go.t); go.t = setTimeout(scan, 150); }, { passive:true }); };
+        if(document.readyState === 'complete') setTimeout(go, 1500); else window.addEventListener('load', () => setTimeout(go, 1500));
+        try { ((typeof unsafeWindow !== 'undefined') ? unsafeWindow : window).dkFxBlackHole = blackHole; } catch(e) {}
     })();
 }
 catch(e) {}
@@ -33298,6 +33410,11 @@ const CmdVersion =
 {
     LOG:
     [
+        { v:'2.0.67', date:'29/12/2026', changes:
+        [
+            '✨ Explorações: o que cada expedição trouxe (naves, recursos, MN, itens) sai do relatório e voa com rasto até ao quadrado do MSU. Buraco negro: o relatório é engolido por um buraco negro animado. Cada relatório anima só uma vez.',
+            '🛰️ A barra «404 Relatórios» (ordenar/filtrar/CSV de espionagens) aparece só no separador Espionagem.',
+        ] },
         { v:'2.0.66', date:'29/12/2026', changes:
         [
             '⚡ «Hoje» passa a chamar-se «Agora» (é o que precisa de ti neste momento) e o número aparece só uma vez.',
