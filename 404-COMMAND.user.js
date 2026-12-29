@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.69
+// @version         2.0.70
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND (aliança 404 · Fleet Not Found, baseado no OGLight 5.4.3, MIT): expedições, amortização em MSU, alvos e espionagem, simulador, comparador da aliança e partilha diária com a folha da aliança
@@ -562,6 +562,9 @@ try
 
             // SAI: recompensa por recolher (lida do ícone do menu do próprio jogo)
             if(document.querySelector('.menuImage.iascanner_claimable')) add('red', '🛰', 'SAI', '<b>Recompensa de anomalia por recolher</b> (custa lítio)', url('orion') + '&tab=missions', 0);
+
+            // 2.0.70 · itens (boosters) e oficiais a acabar
+            try { CmdItems.alerts().forEach(x => add(x.lvl, x.off ? '👔' : '⏳', x.off ? 'Oficiais' : (nm[x.pid] || 'Itens'), x.txt, x.off ? url('premium') : url('overview', x.pid) , x.lvl == 'red' ? 2 : 5)); } catch(e) {}
 
             // espaços de expedição
             const ex = db.expeditionSlots;
@@ -33484,6 +33487,12 @@ const CmdVersion =
 {
     LOG:
     [
+        { v:'2.0.70', date:'29/12/2026', changes:
+        [
+            'Adição do rendimento do SAI: lítio gasto (recolhas e scans) contra MSU e naves ganhos, por semana, mês e desde sempre.',
+            'Adição do tempo restante dos itens ativos e dos oficiais, com aviso no ⚡ Agora.',
+            'Melhoramento do Leiloeiro: preços por item, horas mais baratas e se o lote atual está barato ou caro.',
+        ] },
         { v:'2.0.69', date:'29/12/2026', changes:
         [
             'Amortização: nova linha «Astrofísica + planeta novo» com o custo real de montar uma colónia igual à média dos teus planetas (método do InfoCompte).',
@@ -35669,6 +35678,386 @@ const CmdOrion =
         setInterval(cmdVisible(tick), 3000);
     }
 };
+
+// =====================================================================================
+// 404 2.0.70 · ⏳ Itens e oficiais: guarda o tempo que falta a cada item ativo (barra de itens do jogo, por planeta)
+// e a cada oficial; mostra uma linha por baixo da barra de itens e avisa no ⚡ Agora. Só lê a página — não ativa nada.
+// =====================================================================================
+const CmdItems =
+{
+    key() { return `dk404Items_${location.host}`; },
+    load() { try { return JSON.parse(localStorage.getItem(this.key()) || '{}') || {}; } catch(e) { return {}; } },
+    save(d) { try { localStorage.setItem(this.key(), JSON.stringify(d)); } catch(e) {} },
+    secs(t)
+    {
+        // o jogo escreve semanas e segundos com «s» («1s 4d 14h 38m 59s»): um «s» que não é o último é semana
+        const tk = [...String(t).matchAll(/(\d+)\s*(sem|d|h|m|s)\b/g)];
+        const U = { sem:604800, d:86400, h:3600, m:60 };
+        return tk.reduce((a, [, n, u], i) => a + +n * (u == 's' ? (i < tk.length - 1 ? 604800 : 1) : U[u]), 0);
+    },
+    dur(ms) { const m = Math.max(0, Math.round(ms / 6e4)); if(m < 60) return m + ' min'; const h = Math.floor(m / 60); if(h < 48) return h + 'h' + (m % 60 ? ' ' + (m % 60) + 'm' : ''); return Math.floor(h / 24) + 'd ' + (h % 24) + 'h'; },
+    OFF:{ commander:'Comandante', admiral:'Almirante', engineer:'Engenheiro', geologist:'Geólogo', technocrat:'Cientista' },
+    read()
+    {
+        const now = Date.now(), d = this.load();
+        d.planets = d.planets || {}; d.off = d.off || {};
+        const pid = document.querySelector('meta[name="ogame-planet-id"]')?.content;
+        const bar = document.querySelector('#buffBar');
+        if(pid && bar)
+        {
+            const items = [];
+            bar.querySelectorAll('.active_items div[data-uuid]').forEach(el =>
+            {
+                const a = el.querySelector('a.detail_button');
+                const tip = String(a?.getAttribute('data-tooltip-title') || a?.getAttribute('title') || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
+                const name = tip.split('|')[0].trim() || el.querySelector('img')?.getAttribute('alt') || '';
+                const left = /Tempo restante:?\s*([^A-Za-zÀ-ú]*(?:\d+\s*(?:sem|d|h|m|s)\b\s*)+)/i.exec(tip)?.[1] || el.querySelector('.js_duration')?.textContent || '';
+                const s = this.secs(left);
+                if(name && s > 0) items.push({ name, end:now + s * 1000, total:+el.querySelector('.js_duration')?.getAttribute('data-total-duration') || 0 });
+            });
+            d.planets[pid] = { t:now, items };
+        }
+        document.querySelectorAll('#officers a').forEach(a =>
+        {
+            const k = Object.keys(this.OFF).find(o => a.classList.contains(o));
+            if(!k) return;
+            if(!a.classList.contains('on')) { d.off[k] = { on:false, t:now }; return; }
+            const tip = String(a.getAttribute('data-tooltip-title') || a.getAttribute('title') || '').replace(/<[^>]+>/g, ' ');
+            const days = parseInt((/durante mais de\s*(\d+)\s*dia/i.exec(tip) || [])[1] || '', 10);
+            const hrs = parseInt((/durante mais de\s*(\d+)\s*hora/i.exec(tip) || [])[1] || '', 10);
+            const ms = days ? days * 864e5 : hrs ? hrs * 36e5 : 0;
+            d.off[k] = { on:true, t:now, end:ms ? now + ms : 0, min:true };
+        });
+        Object.keys(d.planets).forEach(k => { if(now - (d.planets[k].t || 0) > 14 * 864e5) delete d.planets[k]; });
+        this.save(d);
+        return d;
+    },
+    strip(d)
+    {
+        const bar = document.querySelector('#buffBar');
+        const pid = document.querySelector('meta[name="ogame-planet-id"]')?.content;
+        if(!bar || !pid) return;
+        document.querySelector('.dk_itemStrip')?.remove();
+        const now = Date.now();
+        const it = (d.planets[pid]?.items || []).slice().sort((a, b) => a.end - b.end);
+        const col = ms => ms < 12 * 36e5 ? '#fca5a5' : ms < 48 * 36e5 ? '#fcd34d' : '#a7f3d0';
+        const offs = Object.entries(d.off).filter(([, o]) => o.on && o.end).map(([k, o]) => `<span style="color:${col(o.end - now)}">${this.OFF[k]} +${this.dur(o.end - now)}</span>`);
+        if(!it.length && !offs.length) return;
+        const box = document.createElement('div');
+        box.className = 'dk_itemStrip';
+        box.style.cssText = 'margin:3px 0 4px;padding:4px 8px;border-radius:8px;background:rgba(13,19,27,.85);border:1px solid #22303f;color:#94a3b8;font:11px/1.5 system-ui,Arial;display:flex;flex-wrap:wrap;gap:4px 12px';
+        box.innerHTML = `<b style="color:#fb923c">⏳ Itens</b>` + (it.length ? it.map(x => `<span title="${x.name.replace(/"/g, '&quot;')}">${x.name.replace(/</g, '&lt;')}: <b style="color:${col(x.end - now)}">${this.dur(x.end - now)}</b></span>`).join('') : '<span>nenhum ativo neste planeta</span>')
+            + (offs.length ? `<b style="color:#fb923c;margin-left:6px">👔 Oficiais</b>${offs.join('')}` : '');
+        bar.after(box);
+    },
+    // para o ⚡ Agora: itens que acabam em < 12 h ou que acabaram há pouco; oficiais com < 3 dias
+    alerts()
+    {
+        const d = this.load(), now = Date.now(), out = [], seen = new Set();
+        Object.entries(d.planets || {}).forEach(([pid, p]) => (p.items || []).forEach(x =>
+        {
+            const sig = x.name + '|' + Math.round(x.end / 3e5);
+            const global = seen.has(sig); seen.add(sig);
+            if(global) return;
+            const left = x.end - now;
+            if(left > 0 && left < 12 * 36e5) out.push({ lvl:'amber', pid, txt:`<b>${x.name}</b> acaba em <b>${this.dur(left)}</b>` });
+            else if(left <= 0 && -left < 24 * 36e5) out.push({ lvl:'red', pid, txt:`<b>${x.name}</b> <b>acabou</b> há ${this.dur(-left)} — renova se tiveres` });
+        }));
+        Object.entries(d.off || {}).forEach(([k, o]) =>
+        {
+            if(o.on && o.end && o.end - now < 3 * 864e5) out.push({ lvl:'amber', pid:'', off:true, txt:`Oficial <b>${this.OFF[k]}</b> com menos de <b>${this.dur(Math.max(0, o.end - now))}</b>` });
+        });
+        return out;
+    },
+    start()
+    {
+        if(this.started) return;
+        this.started = true;
+        const go = () => { try { this.strip(this.read()); } catch(e) { console.warn('404 itens', e); } };
+        setTimeout(go, 1500);
+        setTimeout(go, 6000);
+    },
+};
+
+// =====================================================================================
+// 404 2.0.70 · 📊 Rendimento do SAI: lítio gasto (recolhas + scans) contra o que as anomalias deram —
+// MSU e naves por cada milhão de lítio, por semana / semana passada / mês / desde sempre.
+// Usa os prémios que o 404 já regista (2.0.49) e acrescenta os scans e um total que não se apaga.
+// Ideia inspirada no Anomaly Reward Tracker e no Future (MIT); código próprio. Só lê — não clica em nada.
+// =====================================================================================
+const CmdOrionStats =
+{
+    dayOf(k) { const [y, m, dd] = String(k).split('-').map(Number); return new Date(y, (m || 1) - 1, dd || 1, 12); },
+    all(ogl)
+    {
+        const db = ogl.db;
+        if(!db.dkAnomAll)
+        {
+            const A = { count:0, lithium:0, scans:0, scanLith:0, gain:{ metal:0, crystal:0, deut:0, ships:{} }, since:Date.now() };
+            Object.entries(db.dkAnom || {}).forEach(([k, d]) =>
+            {
+                A.count += d.count || 0; A.lithium += d.lithium || 0;
+                ['metal', 'crystal', 'deut'].forEach(r => A.gain[r] += d.gain?.[r] || 0);
+                Object.entries(d.gain?.ships || {}).forEach(([id, n]) => A.gain.ships[id] = (A.gain.ships[id] || 0) + n);
+                A.since = Math.min(A.since, this.dayOf(k).getTime());
+            });
+            db.dkAnomAll = A;
+        }
+        return db.dkAnomAll;
+    },
+    hook(ogl)
+    {
+        if(this.hooked || typeof CmdOrion === 'undefined') return;
+        this.hooked = true;
+        this.all(ogl);
+        const orig = CmdOrion.recordClaim;
+        CmdOrion.recordClaim = function(o, raw)
+        {
+            const day = CmdGains.key(new Date());
+            const before = o.db.dkAnom?.[day]?.count || 0;
+            const r = orig.call(this, o, raw);
+            try
+            {
+                const d = o.db.dkAnom?.[day];
+                if(d && d.count > before)
+                {
+                    const e = d.log[d.log.length - 1] || {};
+                    const A = CmdOrionStats.all(o);
+                    A.count++; A.lithium += e.lithium || 0;
+                    ['metal', 'crystal', 'deut'].forEach(k => A.gain[k] += e[k] || 0);
+                    Object.entries(e.ships || {}).forEach(([id, n]) => A.gain.ships[id] = (A.gain.ships[id] || 0) + n);
+                    o.save();
+                }
+            }
+            catch(err) { console.warn('404 SAI total', err); }
+            return r;
+        };
+        // scans: o clique do próprio jogador no botão do painel do sensor (o custo vem de #scanCostValue)
+        document.addEventListener('click', e =>
+        {
+            try
+            {
+                const t = e.target.closest('button, a, .btn_blue, [role=button]');
+                if(!t || !t.closest('#scannerPanelGroup') || this.isOff(t)) return;
+                const cEl = document.querySelector('#scanCostValue');
+                const cost = parseInt(String(cEl?.getAttribute('data-tooltip-title') || cEl?.textContent || '').replace(/\D/g, ''), 10) || 0;
+                if(!cost) return;
+                const now = Date.now();
+                if(this._lastScan && now - this._lastScan < 4000) return;
+                this._lastScan = now;
+                const day = CmdGains.key(new Date());
+                const S = ogl.db.dkScan = ogl.db.dkScan || {};
+                const s = S[day] = S[day] || { n:0, lithium:0 };
+                s.n++; s.lithium += cost;
+                Object.keys(S).forEach(k => { if(now - this.dayOf(k) > 60 * 864e5) delete S[k]; });
+                const A = this.all(ogl); A.scans = (A.scans || 0) + 1; A.scanLith = (A.scanLith || 0) + cost;
+                ogl.save();
+            }
+            catch(err) { console.warn('404 SAI scan', err); }
+        }, true);
+    },
+    isOff(el) { return !!(el.disabled || el.classList.contains('disabled') || el.getAttribute('aria-disabled') === 'true'); },
+    sum(ogl, from, to)
+    {
+        const out = { count:0, lithium:0, scans:0, scanLith:0, gain:{ metal:0, crystal:0, deut:0, ships:{} } };
+        Object.entries(ogl.db.dkAnom || {}).forEach(([k, d]) =>
+        {
+            const t = this.dayOf(k).getTime(); if(t < from || t >= to) return;
+            out.count += d.count || 0; out.lithium += d.lithium || 0;
+            ['metal', 'crystal', 'deut'].forEach(r => out.gain[r] += d.gain?.[r] || 0);
+            Object.entries(d.gain?.ships || {}).forEach(([id, n]) => out.gain.ships[id] = (out.gain.ships[id] || 0) + n);
+        });
+        Object.entries(ogl.db.dkScan || {}).forEach(([k, s]) =>
+        {
+            const t = this.dayOf(k).getTime(); if(t < from || t >= to) return;
+            out.scans += s.n || 0; out.scanLith += s.lithium || 0;
+        });
+        return out;
+    },
+    row(ogl, label, s)
+    {
+        const f = n => CmdGains.fmt(n);
+        const msu = CmdGains.summarize(ogl, { anom:{ count:s.count, lithium:s.lithium, gain:s.gain } }).anom;
+        const ships = Object.values(s.gain.ships || {}).reduce((t, n) => t + (+n || 0), 0);
+        const lith = (s.lithium || 0) + (s.scanLith || 0);
+        const per = lith > 0 ? 1e6 / lith : 0;
+        return `<tr><td>${label}</td><td>${s.count}</td><td>${s.scans || 0}</td><td>${f(lith)}</td><td>${f(msu)}</td><td>${f(ships)}</td>
+            <td style="color:#fde68a">${lith ? f(msu * per) : '—'}</td><td style="color:#a7f3d0">${lith ? f(ships * per) : '—'}</td></tr>`;
+    },
+    render(ogl)
+    {
+        const host = document.querySelector('#orioncomponent');
+        if(!host) return;
+        const now = new Date();
+        const dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+        const wd = (dayStart.getDay() + 6) % 7;
+        const wk = new Date(dayStart); wk.setDate(wk.getDate() - wd);
+        const lwk = new Date(wk); lwk.setDate(lwk.getDate() - 7);
+        const mon = new Date(now.getFullYear(), now.getMonth(), 1);
+        const end = dayStart.getTime() + 864e5;
+        const A = this.all(ogl);
+        const sig = JSON.stringify([A.count, A.scans, Object.keys(ogl.db.dkScan || {}).length, dayStart.getTime()]);
+        let box = host.querySelector('.dk_orionStats');
+        if(box && box.dataset.sig === sig) return;
+        if(!box)
+        {
+            box = document.createElement('details');
+            box.className = 'dk_orionStats';
+            box.style.cssText = 'margin:6px 8px;padding:6px 10px;border-radius:10px;background:linear-gradient(170deg,rgba(15,23,42,.92),rgba(11,18,32,.95));border:1px solid rgba(214,170,74,.35);color:#e2e8f0;font:12px/1.45 system-ui,Arial';
+            try { if(localStorage.getItem('dkOrionStatsOpen') === '1') box.open = true; } catch(e) {}
+            box.addEventListener('toggle', () => { try { localStorage.setItem('dkOrionStatsOpen', box.open ? '1' : '0'); } catch(e) {} });
+            host.prepend(box);
+        }
+        box.dataset.sig = sig;
+        box.innerHTML = `<summary style="cursor:pointer;color:#fde68a;font-weight:700">📊 404 · Rendimento do SAI <span style="color:#94a3b8;font-weight:400">— lítio gasto contra o que as anomalias deram</span></summary>
+            <table style="width:100%;border-collapse:collapse;margin-top:6px;text-align:right">
+            <tr style="color:#94a3b8"><th style="text-align:left">Período</th><th>Recolhas</th><th>Scans</th><th>Lítio gasto</th><th>MSU ganho</th><th>Naves</th><th>MSU / 1M lítio</th><th>Naves / 1M lítio</th></tr>
+            ${this.row(ogl, 'Esta semana', this.sum(ogl, wk.getTime(), end))}
+            ${this.row(ogl, 'Semana passada', this.sum(ogl, lwk.getTime(), wk.getTime()))}
+            ${this.row(ogl, 'Este mês', this.sum(ogl, mon.getTime(), end))}
+            ${this.row(ogl, 'Desde sempre', A)}
+            </table>
+            <small style="color:#94a3b8">Conta as recompensas que recolhes («Recolher recompensas» → «Aceite») e os scans que fazes no Sensor. «Desde sempre» começa em ${new Date(A.since || Date.now()).toLocaleDateString('pt-PT')}. O 404 só lê — não faz scans nem recolhas.</small>`;
+        box.querySelectorAll('td,th').forEach(c => c.style.padding = '2px 6px');
+    },
+    start(ogl)
+    {
+        if(!ogl?.db) return;
+        try { this.hook(ogl); } catch(e) { console.warn('404 SAI stats', e); }
+        if(!/component=orion/.test(location.href) || this.started) return;
+        this.started = true;
+        const tick = () => { try { this.render(ogl); } catch(e) { console.warn('404 SAI stats', e); } };
+        setTimeout(tick, 1500);
+        setInterval(cmdVisible(tick), 4000);
+    },
+};
+
+// =====================================================================================
+// 404 2.0.70 · Leiloeiro melhorado: lê o histórico linha a linha (item, raridade, preço, comprador),
+// guarda 60 dias, dá mín./mediana/máx. por item, as horas mais baratas e diz se o lote atual está barato ou caro.
+// Método de leitura inspirado no «OGame: Auction Statistics» (MIT, HwangLiu); código próprio. Não licita nada.
+// =====================================================================================
+const CmdAuctionPlus =
+{
+    key(ogl) { return `${ogl.DBName}_dkauc2`; },
+    load(ogl) { try { const r = GM_getValue(this.key(ogl)); const d = typeof r === 'string' ? JSON.parse(r) : r; return d && d.v == 1 ? d : { v:1, rec:{} }; } catch(e) { return { v:1, rec:{} }; } },
+    save(ogl, d) { try { GM_setValue(this.key(ogl), JSON.stringify(d)); } catch(e) {} },
+    med(a) { if(!a.length) return 0; const s = [...a].sort((x, y) => x - y), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; },
+    read(ogl, a)
+    {
+        const d = this.load(ogl);
+        const rows = [...a.querySelectorAll('.auction_history .history_content li')].map(li =>
+        {
+            const img = li.querySelector('img.item_img, img');
+            const tm = (li.querySelector('.detail.date_time')?.textContent || '').trim().match(/^(\d{1,2}):(\d\d):(\d\d)$/);
+            const sum = parseInt((li.querySelector('.detail.sum')?.textContent || '').replace(/\D/g, ''), 10);
+            const pl = li.querySelector('.detail.player');
+            if(!img || !tm || isNaN(sum) || !pl) return null;
+            const title = img.getAttribute('data-tooltip-title') || img.getAttribute('data-title') || img.getAttribute('title') || img.getAttribute('alt') || '';
+            return { item:String(title).replace(/<[^>]+>/g, '|').split('|').map(x => x.trim()).filter(Boolean)[0] || '', rar:(img.className.match(/\br_(\w+)/) || [])[1] || '', price:sum, who:pl.querySelector('a') ? pl.textContent.trim() : '', sec:+tm[1] * 3600 + +tm[2] * 60 + +tm[3] };
+        }).filter(Boolean);
+        if(rows.length)
+        {
+            // a lista vai do mais recente para o mais antigo e só tem horas: reconstrói as datas
+            const now = Date.now();
+            const base = new Date(); base.setHours(0, 0, 0, 0);
+            let day = base.getTime(), prev = now + 120000;
+            rows.forEach(r =>
+            {
+                let t = day + r.sec * 1000;
+                while(t >= prev) { t -= 864e5; day -= 864e5; }
+                prev = t;
+                const k = Math.round(t / 6e4) * 6e4;
+                if(!d.rec[k] || !d.rec[k].item) d.rec[k] = { item:r.item, rar:r.rar, price:r.price, who:r.who };
+            });
+            const lim = now - 60 * 864e5;
+            Object.keys(d.rec).forEach(k => { if(+k < lim) delete d.rec[k]; });
+            this.save(ogl, d);
+        }
+        return d;
+    },
+    panel(ogl, a, d)
+    {
+        const recs = Object.entries(d.rec).map(([t, r]) => ({ t:+t, ...r }));
+        const sold = recs.filter(r => r.price > 0 && r.who);
+        a.querySelector('.dk_aucPlus')?.remove();
+        if(!sold.length) return;
+        const fmt = n => Math.round(n).toLocaleString('pt-PT');
+        const by = {};
+        sold.forEach(r => (by[r.item || '?'] = by[r.item || '?'] || []).push(r.price));
+        const items = Object.entries(by).map(([n, p]) => ({ n, c:p.length, min:Math.min(...p), med:this.med(p), max:Math.max(...p) })).sort((x, y) => y.c - x.c);
+        const hrs = {};
+        sold.forEach(r => (hrs[new Date(r.t).getHours()] = hrs[new Date(r.t).getHours()] || []).push(r.price));
+        const allMed = this.med(sold.map(r => r.price)) || 1;
+        const cheap = Object.entries(hrs).filter(([, p]) => p.length >= 2).map(([h, p]) => ({ h:+h, m:this.med(p) })).sort((x, y) => x.m - y.m).slice(0, 3);
+        const unsold = recs.filter(r => !r.who).length;
+        // lote atual contra a mediana do mesmo item
+        const btn = a.querySelector('.detail_button');
+        const cur = String(btn?.getAttribute('data-tooltip-title') || btn?.getAttribute('title') || '').replace(/<[^>]+>/g, '\n').split('\n').map(x => x.trim()).filter(Boolean)[0] || '';
+        const curSum = parseInt((a.querySelector('.currentSum')?.textContent || '0').replace(/\D/g, ''), 10) || 0;
+        const ci = items.find(i => i.n === cur);
+        let verdict = '';
+        if(cur && ci && ci.c >= 2)
+        {
+            const r = curSum / (ci.med || 1);
+            verdict = `<div style="margin:3px 0">🏷 Lote atual <b>${cur}</b>: licitação <b>${fmt(curSum)}</b> · costuma fechar por <b>${fmt(ci.med)}</b> (${ci.c}×, ${fmt(ci.min)}–${fmt(ci.max)}) → `
+                + (r < 0.7 ? '<b style="color:#86efac">barato por agora</b>' : r <= 1.05 ? '<b style="color:#fde68a">no preço habitual</b>' : '<b style="color:#fca5a5">já está caro</b>') + '</div>';
+        }
+        else if(cur) verdict = `<div style="margin:3px 0">🏷 Lote atual <b>${cur}</b>: ainda sem vendas suficientes deste item para comparar.</div>`;
+        const box = document.createElement('details');
+        box.className = 'dk_aucPlus';
+        box.style.cssText = 'margin:8px;padding:8px 12px;border-radius:12px;background:linear-gradient(170deg,rgba(15,23,42,.92),rgba(11,18,32,.95));border:1px solid rgba(253,186,116,.25);color:#ffedd5;font:12px/1.45 system-ui,Arial';
+        try { if(localStorage.getItem('dkAucPlusOpen') !== '0') box.open = true; } catch(e) { box.open = true; }
+        box.addEventListener('toggle', () => { try { localStorage.setItem('dkAucPlusOpen', box.open ? '1' : '0'); } catch(e) {} });
+        box.innerHTML = `<summary style="cursor:pointer;font-weight:700;color:#fff">📈 404 · Preços do Leiloeiro <span style="color:#94a3b8;font-weight:400">(${sold.length} vendidos${unsold ? ` · ${unsold} sem venda` : ''}, 60 dias)</span></summary>
+            ${verdict}
+            ${cheap.length ? `<div style="margin:3px 0">🕐 Horas mais baratas: ${cheap.map(x => `<b>${String(x.h).padStart(2, '0')}h</b> (mediana ${fmt(x.m)}, ${Math.round(x.m / allMed * 100)}% do normal)`).join(' · ')}</div>` : ''}
+            <table style="width:100%;border-collapse:collapse;margin-top:4px;text-align:right">
+            <tr style="color:#94a3b8"><th style="text-align:left">Item</th><th>Vendas</th><th>Mín.</th><th>Mediana</th><th>Máx.</th></tr>
+            ${items.slice(0, 12).map(i => `<tr${i.n === cur ? ' style="background:rgba(251,146,60,.15)"' : ''}><td style="text-align:left">${i.n.replace(/</g, '&lt;')}</td><td>${i.c}</td><td>${fmt(i.min)}</td><td><b>${fmt(i.med)}</b></td><td>${fmt(i.max)}</td></tr>`).join('')}
+            </table>`;
+        box.querySelectorAll('td,th').forEach(c => c.style.padding = '2px 6px');
+        const old = a.querySelector('.dk_aucBox');
+        if(old) old.after(box); else a.querySelector('.content')?.prepend(box);
+    },
+    start(ogl)
+    {
+        if(this.started || !ogl?.db || !/component=trader/.test(location.href)) return;
+        this.started = true;
+        let t = 0, sig = '';
+        new MutationObserver(() =>
+        {
+            clearTimeout(t);
+            t = setTimeout(() =>
+            {
+                try
+                {
+                    const a = document.querySelector('#div_auctioneer');
+                    if(!a || !a.querySelector('.detail_button')) return;
+                    const s = (a.querySelector('.auction_history')?.textContent || '').length + '|' + (a.querySelector('.currentSum')?.textContent || '') + '|' + !!a.querySelector('.dk_aucPlus');
+                    if(s === sig) return;
+                    sig = s;
+                    this.panel(ogl, a, this.read(ogl, a));
+                    sig = (a.querySelector('.auction_history')?.textContent || '').length + '|' + (a.querySelector('.currentSum')?.textContent || '') + '|' + !!a.querySelector('.dk_aucPlus');
+                }
+                catch(e) { console.warn('404 leiloeiro+', e); }
+            }, 700);
+        }).observe(document.body, { childList:true, subtree:true });
+    },
+};
+
+if(!cmdDuplicate)
+{
+    const dkNewStart = () => setTimeout(() =>
+    {
+        const o = (typeof unsafeWindow !== 'undefined' ? unsafeWindow : window).ogl;
+        try { CmdItems.start(); } catch(e) { console.warn('404 itens', e); }
+        try { CmdOrionStats.start(o); } catch(e) { console.warn('404 SAI stats', e); }
+        try { CmdAuctionPlus.start(o); } catch(e) { console.warn('404 leiloeiro+', e); }
+    }, 2500);
+    if(document.readyState === 'complete') dkNewStart();
+    else window.addEventListener('load', dkNewStart, { once:true });
+}
 
 if(!cmdDuplicate)
 {
