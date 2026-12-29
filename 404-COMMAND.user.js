@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.67
+// @version         2.0.69
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND (aliança 404 · Fleet Not Found, baseado no OGLight 5.4.3, MIT): expedições, amortização em MSU, alvos e espionagem, simulador, comparador da aliança e partilha diária com a folha da aliança
@@ -490,6 +490,13 @@ try
             const add = (lvl, icon, who, txt, href, sort) => items.push({ lvl, icon, who, txt, href, sort: sort || 0 });
             const planets = Object.values(db.myPlanets).filter(p => p && p.id && p.type == 'planet');
             planets.sort((a, b) => String(a.coords).localeCompare(String(b.coords), undefined, { numeric:true }));
+            // 2.0.68: fila parada só aparece se houver lá uma evolução que compense (Amortização) — e diz qual
+            let opts = []; try { opts = ogl._account?.getUpgradeOptions?.() || []; } catch(e) {}
+            const qOf = (o) => o.isLfResearch ? 'lfResearch' : (o.isLf && o.kind == 'lfBuilding') ? 'lfBuilding' : (!o.isLf && !o.isShip && +o.techID < 100) ? 'baseBuilding' : '';
+            const bestQ = {};
+            opts.forEach(o => { if(!o || !isFinite(o.days) || o.days >= 1e9 || o.awaiting) return; const q = qOf(o); if(!q) return; const k = o.planetID + '|' + q; if(!bestQ[k] || o.days < bestQ[k].days) bestQ[k] = o; });
+            const dd = (d) => d < 1 ? '<1 dia' : d < 365 ? `${Math.round(d)} dias` : `${(d / 365).toFixed(1).replace('.', ',')} anos`;
+            let idleSkipped = 0;
 
             planets.forEach(p =>
             {
@@ -512,9 +519,24 @@ try
                 });
                 if(idle.length)
                 {
-                    const lfr = idle.find(x => x[0] == 'lfResearch');
-                    const txt = idle.map(x => x[1]).join(' · ');
-                    add(lfr ? 'red' : 'amber', lfr ? '🔬' : '🏗', who, `<b>Fila parada:</b> ${txt}`, url((lfr || idle[0])[2], p.id), lfr ? 1 : 3);
+                    if(opts.length)
+                    {
+                        // com a Amortização: só as filas paradas onde há algo que se paga em < 60 dias; mostra o melhor
+                        const worth = idle.map(x => [x, bestQ[p.id + '|' + x[0]]]).filter(([, o]) => o && o.days < 60).sort((a, b) => a[1].days - b[1].days);
+                        idleSkipped += idle.length - worth.length;
+                        if(worth.length)
+                        {
+                            const [x, o] = worth[0];
+                            const nmO = String(o.name || o.techID).replace(/\s*\(.*?\)\s*/g, ' ').trim();
+                            add(o.days < 15 ? 'red' : 'amber', x[0] == 'lfResearch' ? '🔬' : x[0] == 'lfBuilding' ? '🧬' : '🏗', who, `<b>${x[1]} parada</b> — melhor: ${nmO} nível ${o.level} (paga-se em ${dd(o.days)})${worth.length > 1 ? ` · +${worth.length - 1} fila(s)` : ''}`, url(x[2], p.id), o.days < 15 ? 1 : 3);
+                        }
+                    }
+                    else
+                    {
+                        const lfr = idle.find(x => x[0] == 'lfResearch');
+                        const txt = idle.map(x => x[1]).join(' · ');
+                        add(lfr ? 'red' : 'amber', lfr ? '🔬' : '🏗', who, `<b>Fila parada:</b> ${txt}`, url((lfr || idle[0])[2], p.id), lfr ? 1 : 3);
+                    }
                 }
                 if(ending.length) add('amber', '⏳', who, ending.join(' · ') + ' — prepara o próximo', url('productionqueue', p.id), 4);
                 if(check.length) add('amber', '🔁', who, `${check.map(x => x[1]).join(' · ')}: <b>acabou</b> desde a última leitura — confirma se o próximo já está na fila`, url(check[0][2], p.id), 2);
@@ -543,8 +565,9 @@ try
 
             // espaços de expedição
             const ex = db.expeditionSlots;
-            if(ex && ex.max && (ex.used || 0) < ex.max && now - (ex.time || 0) < 6 * 36e5) add('info', '🚀', 'Frota', `<b>${ex.max - ex.used}</b> espaço(s) de expedição livre(s) (lido há ${dur(now - ex.time)})`, url('fleetdispatch'), 6);
+            if(ex && ex.max && (ex.used || 0) < ex.max && now - (ex.time || 0) < 6 * 36e5) add('red', '🚀', 'Frota', `<b>${ex.max - ex.used}</b> espaço(s) de expedição livre(s) (lido há ${dur(now - ex.time)})`, url('fleetdispatch'), 6);
 
+            if(idleSkipped) add('info', '💤', 'Filas', `${idleSkipped} fila(s) parada(s) sem nada que se pague em menos de 60 dias (Amortização) — não precisam de ti`, url('productionqueue'), 9);
             const order = { red:0, amber:1, info:2 };
             items.sort((a, b) => order[a.lvl] - order[b.lvl] || a.sort - b.sort || String(a.who).localeCompare(String(b.who), undefined, { numeric:true }));
             const age = now - (+db.lastProductionQueueUpdate || 0);
@@ -12797,6 +12820,57 @@ class AccountManager extends Manager
         }
         catch(error) { console.warn('OGL astro option', error); }
 
+        // 2.0.69 · Astrofísica «com planeta novo completo» (método do InfoCompte, MIT · Vulca/benneb/The Stubbs):
+        // custo = níveis de Astrofísica até ao próximo ímpar (que dá a colónia) + custo MÉDIO de montar um planeta igual aos teus
+        // (minas, edifícios, edifícios e pesquisas de forma de vida, rastejadores); ganho = produção média de um planeta + a expedição a mais, se houver.
+        // Diz quanto tempo demora a pagar «crescer» uma colónia — a linha normal da Astrofísica continua a mostrar só o espaço de expedição.
+        try
+        {
+            const aLv = Math.max(this.effLevel(this.ogl.currentPlanet?.obj || {}, 124) || 0, ...Object.values(this.ogl.db.myPlanets || {}).map(x => parseInt(x?.[124]) || 0));
+            const target = Math.round(aLv * .5) * 2 + 1; // próximo nível ímpar
+            const pls = (this.ogl.account.planets || []).map(p => ({ p, d:this.ogl.db.myPlanets?.[p.id] })).filter(x => x.d && x.d.type != 'moon');
+            if(currentID && pls.length && target > aLv)
+            {
+                const geo = (b, f, L) => L > 0 ? b * (Math.pow(f, L) - 1) / (f - 1) : 0;
+                const BASE = { 1:[60, 15, 0, 1.5], 2:[48, 24, 0, 1.6], 3:[225, 75, 0, 1.5], 4:[75, 30, 0, 1.5], 12:[900, 360, 180, 1.8], 14:[400, 120, 200, 2], 15:[1e6, 5e5, 1e5, 2], 21:[400, 200, 100, 2],
+                    22:[1000, 0, 0, 2], 23:[1000, 500, 0, 2], 24:[1000, 1000, 0, 2], 31:[200, 400, 200, 2], 33:[0, 5e4, 1e5, 2], 34:[2e4, 4e4, 0, 2], 36:[200, 0, 50, 5], 44:[2e4, 2e4, 1e3, 2] };
+                const planetCost = (d) =>
+                {
+                    const c = { metal:0, crystal:0, deut:0 };
+                    Object.entries(BASE).forEach(([id, [m, cr, de, f]]) => { const L = parseInt(d[id]) || 0; c.metal += geo(m, f, L); c.crystal += geo(cr, f, L); c.deut += geo(de, f, L); });
+                    Object.keys(d).filter(k => /^1[1-4][12]\d\d$/.test(k)).forEach(k =>
+                    {
+                        const L = parseInt(d[k]) || 0, t = Datafinder.getTech?.(+k); if(!L || !t?.priceFactor) return;
+                        for(let l = 1; l <= L; l++) { const mu = Math.pow(t.priceFactor, l - 1) * l; c.metal += (t.metal || 0) * mu; c.crystal += (t.crystal || 0) * mu; c.deut += (t.deut || 0) * mu; }
+                    });
+                    const cw = parseInt(d[217]) || 0; c.metal += cw * 2000; c.crystal += cw * 2000; c.deut += cw * 1000;
+                    return c;
+                };
+                const avg = { metal:0, crystal:0, deut:0 }; let gainH = 0;
+                pls.forEach(x =>
+                {
+                    const c = planetCost(x.d); avg.metal += c.metal / pls.length; avg.crystal += c.crystal / pls.length; avg.deut += c.deut / pls.length;
+                    try { const t = this.prodModel(x.p.id, x.p.coords).total; gainH += Util.getMSURaw(t.metal, t.crystal, t.deut, ratio) / pls.length; } catch(e) {}
+                });
+                const ac = { metal:0, crystal:0, deut:0 };
+                for(let l = aLv + 1; l <= target; l++) { const t = this.safeTech(124, l, currentID)?.target; if(t) { ac.metal += t.metal || 0; ac.crystal += t.crystal || 0; ac.deut += t.deut || 0; } }
+                const realSlots = parseInt(this.ogl.db.expeditionSlots?.max) || 0;
+                const slotGain = Math.floor(Math.sqrt(target)) > Math.floor(Math.sqrt(aLv)) && expeDay.msu > 0 ? expeDay.msu / Math.max(1, realSlots || Math.floor(Math.sqrt(aLv))) : 0;
+                const cost = { metal:ac.metal + avg.metal, crystal:ac.crystal + avg.crystal, deut:ac.deut + avg.deut };
+                const costMSU = Util.getMSU(cost.metal, cost.crystal, cost.deut, ratio);
+                const gainMSUPerDay = gainH * 24 + slotGain;
+                if(costMSU > 0 && gainMSUPerDay > 0) options.push(
+                {
+                    planetID:currentID, coords:'todos', planetName:'Investigação', techID:124,
+                    name:`Astrofísica + planeta novo igual à média (custo da Astrofísica ${Util.formatToUnits(Util.getMSU(ac.metal, ac.crystal, ac.deut, ratio))} + planeta ${Util.formatToUnits(Util.getMSU(avg.metal, avg.crystal, avg.deut, ratio))} MSU)`,
+                    level:target - aLv > 1 ? `${aLv + 1}–${target}` : target, res:'all', cost, costMSU,
+                    gainPerDay:Math.round(gainMSUPerDay), gainMSUPerDay, days:costMSU / gainMSUPerDay, energyShort:false, indirect:true, colonyPlan:true,
+                    supportNote:'conta o custo de construir um planeta igual à média dos teus (minas, edifícios, forma de vida, rastejadores) e a produção que ele daria'
+                });
+            }
+        }
+        catch(error) { console.warn('404 astro + colónia', error); }
+
         // 404 5.5.0.021 · edifícios que reforçam as pesquisas de forma de vida do próprio planeta
         // (Transformador de Alto Desempenho +0,3%/nv e Produção em Massa de Chips +0,4%/nv nos Mechas, Metrópole +0,5%/nv nos Humanos)
         // valor/dia = soma do que as pesquisas LF desse planeta já dão hoje × % do edifício ÷ multiplicador atual (método do OGame Tracker)
@@ -13324,7 +13398,7 @@ class AccountManager extends Manager
         const have = parseInt(d[217]) || parseInt(d.crawlerCap?.have) || 0; // rastejadores no planeta (sincronização)
         // 1.0.23 (Tracker, getMaxActiveCrawlers): o fator do geólogo é 1 + bónusGeólogo×(1+bónusLF da classe)
         // — o 404 punha 1,1 fixo. Sem efeito no Ricardo (Descobridor, não Colecionador).
-        const max = parseInt(d.crawlerCap?.max) || Math.floor((L[1] + L[2] + L[3]) * 8 * (cls == 1 && hasGeo ? 1.1 * (1 + classLF) : 1));
+        const max = parseInt(d.crawlerCap?.max) || Math.floor((L[1] + L[2] + L[3]) * 8 * (cls == 1 && hasGeo ? 1 + .1 * (1 + classLF) : 1));
         const rawSetting = d.crawlerCap?.pct;
         // 1.0.18: o valor vem do <select> da página de recursos (0–100). A heurística antiga
         // (<= 15 → /10) lia 10% como 100% e 5% como 50%. Agora é sempre percentagem 0–100.
@@ -33410,6 +33484,16 @@ const CmdVersion =
 {
     LOG:
     [
+        { v:'2.0.69', date:'29/12/2026', changes:
+        [
+            'Amortização: nova linha «Astrofísica + planeta novo» com o custo real de montar uma colónia igual à média dos teus planetas (método do InfoCompte).',
+            'Melhoramento de cálculos: limite de rastejadores do Colecionador com Geólogo.',
+        ] },
+        { v:'2.0.68', date:'29/12/2026', changes:
+        [
+            '⚡ Agora: uma fila parada só aparece se lá houver uma evolução que se pague em menos de 60 dias — e diz qual é e em quanto tempo se paga (vermelho se < 15 dias). As outras ficam numa só linha informativa.',
+            '⚡ Agora: espaços de expedição livres passam a vermelho (é MSU a fugir).',
+        ] },
         { v:'2.0.67', date:'29/12/2026', changes:
         [
             '✨ Explorações: o que cada expedição trouxe (naves, recursos, MN, itens) sai do relatório e voa com rasto até ao quadrado do MSU. Buraco negro: o relatório é engolido por um buraco negro animado. Cada relatório anima só uma vez.',
