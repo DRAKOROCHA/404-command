@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.65
+// @version         2.0.66
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND (aliança 404 · Fleet Not Found, baseado no OGLight 5.4.3, MIT): expedições, amortização em MSU, alvos e espionagem, simulador, comparador da aliança e partilha diária com a folha da aliança
@@ -598,8 +598,8 @@ try
             });
             if(!data.items.length) html = '<div class="tdOk">✅ Tudo a andar: nenhuma fila parada, nada cheio, nada negativo.</div>';
             const ageTxt = data.age > 0 && data.age < 864e5 * 30 ? `filas lidas há ${dur(data.age)}` : 'filas ainda não lidas';
-            ov.innerHTML = `<div id="dk_today" role="dialog" aria-label="Hoje">
-                <div class="tdH"><b>📋 Hoje</b><span class="tdAge">${ageTxt}</span><span class="tdX" title="Fechar (H ou Esc)">✕</span></div>
+            ov.innerHTML = `<div id="dk_today" role="dialog" aria-label="Agora">
+                <div class="tdH"><b>⚡ Agora</b><span class="tdAge">${ageTxt}</span><span class="tdX" title="Fechar (H ou Esc)">✕</span></div>
                 <div class="tdSum"><span class="tdChip red">${c.red} agora</span><span class="tdChip amber">${c.amber} em breve</span><span class="tdChip info">${c.info} info</span></div>
                 <div class="tdList">${html}</div>
                 <div class="tdF">Clica numa linha para ir lá. <a href="${url('productionqueue')}">↻ Ler as filas outra vez</a><span style="margin-left:auto">H abre/fecha · Esc fecha</span></div>
@@ -615,8 +615,12 @@ try
                 const data = collect(); if(!data) return;
                 const n = data.items.filter(i => i.lvl == 'red').length;
                 const lab = document.querySelector('#dk_todayMenu .textlabel'); if(!lab) return;
-                let b = lab.querySelector('.dk_todayBadge');
-                if(!b) { b = document.createElement('span'); b.className = 'dk_todayBadge'; lab.append(b); }
+                // 2.0.66: o contador fica fora do texto (o menu do 404 copiava-o para o nome e aparecia «Hoje11 11»)
+                lab.querySelectorAll('.dk_todayBadge').forEach(x => x.remove());
+                const walk = document.createTreeWalker(lab, NodeFilter.SHOW_TEXT); let tn; while((tn = walk.nextNode())) { if(/\d/.test(tn.nodeValue)) tn.nodeValue = tn.nodeValue.replace(/\d+/g, '').replace(/Hoje/g, 'Agora'); else if(/Hoje/.test(tn.nodeValue)) tn.nodeValue = tn.nodeValue.replace(/Hoje/g, 'Agora'); }
+                const host = lab.closest('a') || lab;
+                let b = host.querySelector(':scope > .dk_todayBadge');
+                if(!b) { b = document.createElement('span'); b.className = 'dk_todayBadge'; host.append(b); }
                 b.textContent = n ? String(n) : '✓';
                 b.classList.toggle('zero', !n);
             }
@@ -633,7 +637,7 @@ try
                 {
                     const li = document.createElement('li');
                     li.id = 'dk_todayMenu';
-                    li.innerHTML = `<span class="menu_icon"><a class="tooltipRight" title="Hoje: o que precisa de ti (tecla H)" href="#"><i class="material-icons" style="color:#fb923c">today</i></a></span><a class="menubutton" href="#"><span class="textlabel">📋 Hoje</span></a>`;
+                    li.innerHTML = `<span class="menu_icon"><a class="tooltipRight" title="Agora: o que precisa de ti neste momento (tecla H)" href="#"><i class="material-icons" style="color:#fb923c">today</i></a></span><a class="menubutton" href="#"><span class="textlabel">⚡ Agora</span></a>`;
                     li.querySelectorAll('a').forEach(a => a.addEventListener('click', (e) => { e.preventDefault(); open(); }));
                     menu.append(li);
                 }
@@ -827,7 +831,7 @@ try
                 ontimeout:() => confirm() });
         });
 
-        const pull = () => new Promise((done) =>
+        const pull = (force) => new Promise((done) =>
         {
             const url = base(), w = who();
             if(!url || !w.id) return done(false);
@@ -842,7 +846,7 @@ try
                     {
                         const cloud = typeof j.dados === 'string' ? JSON.parse(j.dados) : j.dados;
                         const db = W.ogl.db, d = cloud?.data || {};
-                        const newer = (+cloud?.t || 0) > (+st().pushT || 0); // outro aparelho gravou depois deste
+                        const newer = !!force || (+cloud?.t || 0) > (+st().pushT || 0); // outro aparelho gravou depois deste (ou «Carregar da nuvem» à mão)
                         if(d.db?.stats) { db.stats = db.stats || {}; Object.entries(d.db.stats).forEach(([day, v]) => { const mine = db.stats[day]; if(!mine || JSON.stringify(v).length > JSON.stringify(mine).length) db.stats[day] = v; }); }
                         if(d.db?.dkAnom) { db.dkAnom = db.dkAnom || {}; Object.entries(d.db.dkAnom).forEach(([day, v]) => { if(!db.dkAnom[day] || (v?.count || 0) > (db.dkAnom[day]?.count || 0)) db.dkAnom[day] = v; }); }
                         if(newer)
@@ -882,13 +886,38 @@ try
                 const li = document.createElement('li');
                 li.id = 'dk_cloudMenu';
                 li.innerHTML = `<span class="menu_icon"><a class="tooltipRight" href="#" title="404 Nuvem: ${String(s.last || 'à espera').replace(/"/g, '')}"><i class="material-icons" style="color:${s.bad ? '#f87171' : '#7dd3fc'}">cloud_sync</i></a></span><a class="menubutton" href="#"><span class="textlabel">☁ Nuvem</span></a>`;
-                li.querySelectorAll('a').forEach(a => a.addEventListener('click', async (e) =>
+                // 2.0.66: o clique abre um menu com Gravar / Carregar
+                li.querySelectorAll('a').forEach(a => a.addEventListener('click', (e) =>
                 {
-                    e.preventDefault();
-                    try { W.fadeBox?.('☁ A sincronizar…'); } catch(e2) {}
-                    await pull(); await push('à mão');
-                    const s2 = st();
-                    try { W.fadeBox?.((s2.bad ? '⚠ ' : '✅ ') + '404 Nuvem: ' + s2.last, !!s2.bad); } catch(e2) {}
+                    e.preventDefault(); e.stopPropagation();
+                    document.getElementById('dk_cloudPop')?.remove();
+                    const r = li.getBoundingClientRect(), s0 = st();
+                    const pop = document.createElement('div');
+                    pop.id = 'dk_cloudPop';
+                    pop.style.cssText = `position:fixed;left:${Math.round(r.right + 6)}px;top:${Math.round(r.top - 4)}px;z-index:100000;background:#0f172a;border:1px solid #38bdf8;border-radius:10px;padding:8px;box-shadow:0 8px 24px rgba(0,0,0,.6);font:600 12px system-ui,sans-serif;color:#e2e8f0;width:240px`;
+                    const btn = 'display:block;width:100%;margin:4px 0;padding:7px 8px;border-radius:7px;border:1px solid #334155;background:#1e293b;color:#e2e8f0;cursor:pointer;text-align:left;font:600 12px system-ui,sans-serif';
+                    pop.innerHTML = `<div style="margin-bottom:4px">☁ <b>404 Nuvem</b><div style="opacity:.7;font-weight:400;margin-top:2px">${String(s0.last || 'ainda não sincronizado').replace(/</g, '&lt;')}</div></div>
+                        <button data-a="push" style="${btn}">⬆ <b>Gravar na nuvem</b><br><span style="opacity:.7;font-weight:400">guarda os dados e preferências deste aparelho</span></button>
+                        <button data-a="pull" style="${btn}">⬇ <b>Carregar da nuvem</b><br><span style="opacity:.7;font-weight:400">traz os dados e preferências guardados (substitui os deste aparelho) e recarrega a página</span></button>`;
+                    document.body.append(pop);
+                    const closePop = (ev) => { if(!pop.contains(ev.target)) { pop.remove(); document.removeEventListener('click', closePop, true); } };
+                    setTimeout(() => document.addEventListener('click', closePop, true), 0);
+                    pop.querySelector('[data-a=push]').onclick = async () =>
+                    {
+                        pop.remove();
+                        try { W.fadeBox?.('☁ A gravar…'); } catch(e2) {}
+                        await push('à mão');
+                        const s2 = st(); try { W.fadeBox?.((s2.bad ? '⚠ ' : '✅ ') + '404 Nuvem: ' + s2.last, !!s2.bad); } catch(e2) {}
+                    };
+                    pop.querySelector('[data-a=pull]').onclick = async () =>
+                    {
+                        if(!confirm('Carregar da nuvem? Os dados e preferências deste aparelho são substituídos pelos que estão gravados (as estatísticas juntam-se).')) return;
+                        pop.remove();
+                        try { W.fadeBox?.('☁ A carregar…'); } catch(e2) {}
+                        const okL = await pull(true);
+                        const s2 = st(); try { W.fadeBox?.((s2.bad ? '⚠ ' : '✅ ') + '404 Nuvem: ' + s2.last, !!s2.bad); } catch(e2) {}
+                        if(okL) setTimeout(() => location.reload(), 1200);
+                    };
                 }));
                 const today = document.getElementById('dk_todayMenu');
                 if(today) { menu.append(today); today.after(li); } else menu.append(li);
@@ -33269,6 +33298,13 @@ const CmdVersion =
 {
     LOG:
     [
+        { v:'2.0.66', date:'29/12/2026', changes:
+        [
+            '⚡ «Hoje» passa a chamar-se «Agora» (é o que precisa de ti neste momento) e o número aparece só uma vez.',
+            '☁ Nuvem: o clique abre um menu com ⬆ Gravar na nuvem e ⬇ Carregar da nuvem (traz dados e preferências e recarrega).',
+            '🏷 Selos dos edifícios: saem de cima do botão de evoluir (ficam em baixo à esquerda). Já não diz «a medir» em tudo: mostra o retorno em dias/anos mesmo fora do objetivo, «armazém»/«energia» onde não há retorno, e nada quando não há dados.',
+            '⭐ A barra da Amortização passa para baixo da grelha (já não empurra o jogo) e fica explícita: «Melhor aqui: X nível N — paga-se em 1,0 ano · a seguir: …».',
+        ] },
         { v:'2.0.65', date:'28/12/2026', changes:
         [
             '📋 Hoje e ☁ Nuvem passam para o fim do menu, depois do PTRE.',
@@ -34308,10 +34344,10 @@ const CmdBest =
         GM_addStyle(`
             li.technology.dk_best1{outline:3px solid #fb923c!important;outline-offset:-3px;box-shadow:0 0 14px 3px rgba(251,146,60,.75)!important;z-index:2;position:relative}
             li.technology.dk_best2,li.technology.dk_best3{outline:2px solid #38bdf8!important;outline-offset:-2px;position:relative}
-            li.technology .dk_bestTag{position:absolute;left:2px;top:2px;z-index:5;padding:1px 5px;border-radius:6px;font:800 10px/14px system-ui,sans-serif;color:#0b1220;background:#fb923c;pointer-events:none;white-space:nowrap}
+            li.technology .dk_bestTag{position:absolute;left:2px;top:auto;bottom:16px;max-width:calc(100% - 6px);overflow:hidden;text-overflow:ellipsis;z-index:5;padding:1px 5px;border-radius:6px;font:800 10px/14px system-ui,sans-serif;color:#0b1220;background:#fb923c;pointer-events:none;white-space:nowrap}
             li.technology.dk_best2 .dk_bestTag,li.technology.dk_best3 .dk_bestTag{background:#38bdf8}
             li.technology .dk_bestTag.dk_bestOther{background:rgba(15,23,42,.85);color:#cbd5e1;border:1px solid #475569;font-weight:700}
-            .dk_bestBar{box-sizing:border-box;width:100%;max-width:100%;margin:4px 0;padding:6px 10px;border-radius:8px;background:linear-gradient(90deg,rgba(251,146,60,.25),rgba(10,17,40,.9));border:1px solid rgba(251,146,60,.55);color:#ffedd5;font:700 12px system-ui,sans-serif;overflow-wrap:break-word;white-space:normal}
+            .dk_bestBar{box-sizing:border-box;width:100%;max-width:100%;margin:4px 0 0;padding:4px 10px;line-height:16px;border-radius:8px;background:linear-gradient(90deg,rgba(251,146,60,.25),rgba(10,17,40,.9));border:1px solid rgba(251,146,60,.55);color:#ffedd5;font:700 12px system-ui,sans-serif;overflow-wrap:break-word;white-space:normal}
             /* 1.0.21 · NÃO HÁ caixa de custo na página Edifícios de Forma de Vida:
                a .dk_nextCost foi removida por completo (nem bloco em fluxo por baixo
                como na 1.0.19, nem overlay no topo ao clicar como na 1.0.20). O custo
@@ -34358,7 +34394,7 @@ const CmdBest =
         document.querySelectorAll('.dk_bestTag, .dk_bestBar').forEach(e => e.remove());
         document.querySelectorAll('li.technology.dk_best1, li.technology.dk_best2, li.technology.dk_best3').forEach(li => li.classList.remove('dk_best1', 'dk_best2', 'dk_best3'));
         // 1.0.18: o marcador "à espera de medição" (1e9 dias) nunca se formata como retorno — "2739726,0 a" era 1e9/365.
-        const fd = n => (!isFinite(n) || n >= 1e9) ? 'a medir' : n < 1 ? '<1 d' : n < 365 ? `${Math.round(n)} d` : `${(n / 365).toFixed(1).replace('.', ',')} a`;
+        const fd = n => (!isFinite(n) || n >= 1e9) ? 'a medir' : n < 1 ? '<1 dia' : n < 365 ? `${Math.round(n)} ${Math.round(n) == 1 ? 'dia' : 'dias'}` : (n / 365 < 1.95 ? `${(n / 365).toFixed(1).replace('.', ',')} ano` : `${(n / 365).toFixed(1).replace('.', ',')} anos`);
         // 1.0.19 · limpar os selos guardados do tick anterior (um cartão pode sair da lista).
         items.forEach(li => { li._dkPay = null; });
         const blk = o => o.centreBlockedUntil > Date.now() ? ` · 🔒 bloqueado até ${new Date(o.centreBlockedUntil).toLocaleTimeString('pt-PT', { hour:'2-digit', minute:'2-digit' })}` : ''; // 1.0.68
@@ -34420,6 +34456,16 @@ const CmdBest =
                 li.appendChild(tag);
                 return;
             }
+            // 2.0.66: «a medir» só quando é mesmo à espera de leituras; o resto diz o que é (ou não mostra nada)
+            let whyTitle = '';
+            if(o && isFinite(o.days) && o.days < 1e9 && !o.awaiting) { why = fd(o.days); whyTitle = 'Retorno desta evolução. Não entra no destaque porque está fora do teu objetivo (Definições › Geral › 🎯 Evoluir para): ' + CmdGoal.label(CmdGoal.mask(ogl)) + '.'; }
+            else if(o && !isFinite(o.days)) why = 'não compensa';
+            else if(!o)
+            {
+                const kind = { 22:'📦 armazém', 23:'📦 armazém', 24:'📦 armazém', 4:'⚡ energia', 12:'⚡ energia', 212:'⚡ energia', 217:'rastejador' }[tid];
+                if(!kind) return; // sem dados: não põe selo nenhum
+                why = kind; whyTitle = kind.includes('armazém') ? 'Armazém: não produz — sobe quando o recurso estiver perto de encher (o ⚡ Agora avisa).' : kind.includes('energia') ? 'Energia: só vale a pena quando a energia do planeta fica curta para as minas.' : 'Rastejadores: o retorno conta no limite de rastejadores do planeta.';
+            }
             if(o && o.centreBlockedUntil > Date.now()) why = `🔒 bloqueado até ${new Date(o.centreBlockedUntil).toLocaleTimeString('pt-PT', { hour:'2-digit', minute:'2-digit' })}`;
             else if(o && o.isLf && !o.isLfResearch && !mecha) why = 'raça filtrada';
             else if(o && o.t3Value && !o.t3Value.pays) why = 'não compensa'; // 2.0.38: valor indireto (espaço 18) menor do que o custo — não é «a medir»
@@ -34428,7 +34474,8 @@ const CmdBest =
             tag.textContent = why;
             if(why == 'não compensa') tag.title = o.supportNote || 'O que este nível antecipa vale menos do que custa.';
             else if(o && o.supportNote) tag.title = o.supportNote;
-            if(why == 'a medir' && !(o && o.supportNote)) tag.title = 'O 404 ainda não tem retorno calculado para esta evolução neste planeta (sem leitura suficiente) — por isso não há selo de retorno.';
+            if(why == 'a medir' && !(o && o.supportNote)) tag.title = 'O 404 ainda está à espera de leituras para calcular o retorno desta evolução neste planeta.';
+            if(whyTitle) tag.title = whyTitle;
             li.appendChild(tag);
         });
         // 404 1.0.69 · a barra «recomenda aqui» NÃO recomenda centros de pesquisa LF
@@ -34441,10 +34488,13 @@ const CmdBest =
             const anchor = document.querySelector('#technologies, .technologies, #lifeform, #content') ;
             const bar = document.createElement('div');
             bar.className = 'dk_bestBar';
-            bar.innerHTML = `⭐ Amortização recomenda aqui: <b>${rec[0].name || rec[0].techID} ${rec[0].level}</b> · retorno ${fd(rec[0].days)}${rec[1] ? ` · depois ${rec[1].name || rec[1].techID} ${rec[1].level} (${fd(rec[1].days)})` : ''}`;
+            const pays = d0 => (!isFinite(d0) || d0 >= 1e9) ? 'ainda sem valor calculado' : `paga-se em ${fd(d0)}`;
+            const nm0 = o0 => String(o0.name || o0.techID).replace(/\s*\(.*?\)\s*/g, ' ').trim();
+            bar.innerHTML = `⭐ <b>Melhor aqui:</b> ${nm0(rec[0])} nível ${rec[0].level} — ${pays(rec[0].days)}${rec[1] ? ` <span style="opacity:.75">· a seguir: ${nm0(rec[1])} nível ${rec[1].level} — ${pays(rec[1].days)}</span>` : ''}`;
+            bar.title = 'Retorno = quanto tempo a evolução demora a pagar o que custa (custo em MSU ÷ ganho por dia), já com o tempo de construção.';
             // 404 5.5.0.015: a barra fica por cima de toda a grelha (#technologies); dentro dos grupos da forma de vida desalinhava os quadrados
             const techBox = items[0].closest('#technologies');
-            if(techBox?.parentNode) techBox.parentNode.insertBefore(bar, techBox);
+            if(techBox?.parentNode) techBox.after(bar); // 2.0.66: por baixo da grelha — por cima empurrava o jogo
             else { const list = items[0].closest('ul'); (list?.parentNode || anchor)?.insertBefore(bar, list || anchor?.firstChild || null); }
         }
     },
