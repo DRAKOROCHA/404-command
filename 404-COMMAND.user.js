@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name            404 COMMAND
 // @namespace       cmd404
-// @version         2.0.70
+// @version         2.0.71
 // @updateURL       https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @downloadURL     https://raw.githubusercontent.com/DRAKOROCHA/404-command/main/404-COMMAND.user.js
 // @description     404 COMMAND (aliança 404 · Fleet Not Found, baseado no OGLight 5.4.3, MIT): expedições, amortização em MSU, alvos e espionagem, simulador, comparador da aliança e partilha diária com a folha da aliança
@@ -671,7 +671,7 @@ try
                     menu.append(li);
                 }
                 // 2.0.65: Hoje e Nuvem ficam no fim do menu, depois do PTRE
-                if(menu) { const t = document.getElementById('dk_todayMenu'), c = document.getElementById('dk_cloudMenu'); if(t && menu.lastElementChild !== t && menu.lastElementChild !== c) menu.append(t); if(c && t && t.nextElementSibling !== c) t.after(c); }
+                if(menu) { const t = document.getElementById('dk_todayMenu'), c = document.getElementById('dk_cloudMenu'), gd = document.getElementById('dk_guideMenu'); if(t && ![t, c, gd].includes(menu.lastElementChild)) menu.append(t); if(c && t && t.nextElementSibling !== c) t.after(c); if(gd && c && c.nextElementSibling !== gd) c.after(gd); }
                 badge();
             }
             catch(e) {}
@@ -1016,7 +1016,7 @@ try
                 {
                     // 2.0.65: mantém Hoje + Nuvem no fim do menu (depois do PTRE, que entra mais tarde)
                     const t = document.getElementById('dk_todayMenu'), c = document.getElementById('dk_cloudMenu');
-                    if(menu.lastElementChild !== c) { if(t) { menu.append(t); t.after(c); } else menu.append(c); }
+                    const gd = document.getElementById('dk_guideMenu'); const last = gd || c; if(menu.lastElementChild !== last || (gd && gd.previousElementSibling !== c)) { if(t) { menu.append(t); t.after(c); } else menu.append(c); if(gd) c.after(gd); }
                     return;
                 }
                 if(!menu) return;
@@ -33487,6 +33487,11 @@ const CmdVersion =
 {
     LOG:
     [
+        { v:'2.0.71', date:'29/12/2026', changes:
+        [
+            'Adição do 📘 Guia no menu: explica onde está e como se usa cada função, com as novas marcadas.',
+            'Correção da linha dos itens: passa para baixo do cabeçalho do planeta e fica fechada numa linha.',
+        ] },
         { v:'2.0.70', date:'29/12/2026', changes:
         [
             'Adição do rendimento do SAI: lítio gasto (recolhas e scans) contra MSU e naves ganhos, por semana, mês e desde sempre.',
@@ -35732,23 +35737,48 @@ const CmdItems =
         this.save(d);
         return d;
     },
+    // 2.0.71 · fica POR BAIXO do cabeçalho do planeta (antes ficava por cima da imagem) e fechado numa linha; um clique abre a lista
     strip(d)
     {
-        const bar = document.querySelector('#buffBar');
+        const head = document.querySelector('#planet');
         const pid = document.querySelector('meta[name="ogame-planet-id"]')?.content;
-        if(!bar || !pid) return;
+        if(!head || !pid) return;
         document.querySelector('.dk_itemStrip')?.remove();
         const now = Date.now();
-        const it = (d.planets[pid]?.items || []).slice().sort((a, b) => a.end - b.end);
-        const col = ms => ms < 12 * 36e5 ? '#fca5a5' : ms < 48 * 36e5 ? '#fcd34d' : '#a7f3d0';
-        const offs = Object.entries(d.off).filter(([, o]) => o.on && o.end).map(([k, o]) => `<span style="color:${col(o.end - now)}">${this.OFF[k]} +${this.dur(o.end - now)}</span>`);
+        const esc = v => String(v).replace(/[&<>"]/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' })[c]);
+        const it = (d.planets[pid]?.items || []).filter(x => x.end > now).sort((a, b) => a.end - b.end);
+        const col = ms => ms < 12 * 36e5 ? '#fca5a5' : ms < 48 * 36e5 ? '#fcd34d' : '#86efac';
+        const offs = Object.entries(d.off || {}).filter(([, o]) => o.on && o.end).sort((a, b) => a[1].end - b[1].end);
         if(!it.length && !offs.length) return;
-        const box = document.createElement('div');
+        if(!document.getElementById('dk_itemStrip_css'))
+        {
+            const st = document.createElement('style'); st.id = 'dk_itemStrip_css';
+            st.textContent = `.dk_itemStrip{margin:4px auto 6px;width:${Math.round(head.getBoundingClientRect().width) || 654}px;box-sizing:border-box;border-radius:8px;background:rgba(13,19,27,.92);border:1px solid #22303f;color:#94a3b8;font:11px/1.5 system-ui,Arial,sans-serif}
+.dk_itemStrip summary{cursor:pointer;list-style:none;padding:4px 10px;display:flex;gap:10px;align-items:center;white-space:nowrap;overflow:hidden}
+.dk_itemStrip summary::-webkit-details-marker{display:none}
+.dk_itemStrip summary .dkIsArr{margin-left:auto;color:#56708a}
+.dk_itemStrip[open] summary .dkIsArr{transform:rotate(180deg)}
+.dk_itemStrip .dkIsGrid{display:grid;grid-template-columns:1fr 1fr;gap:2px 18px;padding:4px 10px 8px;border-top:1px solid #1b2633}
+.dk_itemStrip .dkIsRow{display:flex;justify-content:space-between;gap:8px;min-width:0}
+.dk_itemStrip .dkIsRow span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dk_itemStrip .dkIsSec{grid-column:1/-1;color:#fb923c;font-weight:700;margin-top:4px}`;
+            document.head.append(st);
+        }
+        const first = it[0];
+        const offLow = offs[0];
+        const box = document.createElement('details');
         box.className = 'dk_itemStrip';
-        box.style.cssText = 'margin:3px 0 4px;padding:4px 8px;border-radius:8px;background:rgba(13,19,27,.85);border:1px solid #22303f;color:#94a3b8;font:11px/1.5 system-ui,Arial;display:flex;flex-wrap:wrap;gap:4px 12px';
-        box.innerHTML = `<b style="color:#fb923c">⏳ Itens</b>` + (it.length ? it.map(x => `<span title="${x.name.replace(/"/g, '&quot;')}">${x.name.replace(/</g, '&lt;')}: <b style="color:${col(x.end - now)}">${this.dur(x.end - now)}</b></span>`).join('') : '<span>nenhum ativo neste planeta</span>')
-            + (offs.length ? `<b style="color:#fb923c;margin-left:6px">👔 Oficiais</b>${offs.join('')}` : '');
-        bar.after(box);
+        try { if(localStorage.getItem('dkItemStripOpen') === '1') box.open = true; } catch(e) {}
+        box.addEventListener('toggle', () => { try { localStorage.setItem('dkItemStripOpen', box.open ? '1' : '0'); } catch(e) {} });
+        const row = (n, ms) => `<div class="dkIsRow"><span title="${esc(n)}">${esc(n)}</span><b style="color:${col(ms)}">${this.dur(ms)}</b></div>`;
+        box.innerHTML = `<summary><b style="color:#fb923c">⏳ ${it.length} ite${it.length == 1 ? 'm' : 'ns'} ativo${it.length == 1 ? '' : 's'}</b>`
+            + (first ? `<span>o primeiro a acabar: <b style="color:#e2e8f0">${esc(first.name)}</b> em <b style="color:${col(first.end - now)}">${this.dur(first.end - now)}</b></span>` : '')
+            + (offLow ? `<span>👔 oficiais: o primeiro acaba em <b style="color:${col(offLow[1].end - now)}">+${this.dur(offLow[1].end - now)}</b></span>` : '')
+            + `<span class="dkIsArr">▾</span></summary><div class="dkIsGrid">`
+            + (it.length ? `<div class="dkIsSec">Itens neste planeta</div>` + it.map(x => row(x.name, x.end - now)).join('') : '')
+            + (offs.length ? `<div class="dkIsSec">Oficiais</div>` + offs.map(([k, o]) => row(this.OFF[k], o.end - now)).join('') : '')
+            + `</div>`;
+        head.after(box);
     },
     // para o ⚡ Agora: itens que acabam em < 12 h ou que acabaram há pouco; oficiais com < 3 dias
     alerts()
@@ -36046,12 +36076,102 @@ const CmdAuctionPlus =
     },
 };
 
+// =====================================================================================
+// 404 2.0.71 · 📘 Guia: uma zona de notas no menu (depois do ⚡ Agora e da Nuvem) que explica
+// onde está e como se usa cada função do 404. As funções novas aparecem marcadas com NOVO.
+// =====================================================================================
+const CmdGuide =
+{
+    V:'2.0.71',
+    seenKey:'dk404GuideSeen',
+    S:
+    [
+        { id:'agora', ic:'⚡', t:'Agora', since:'2.0.66', where:'Menu da esquerda › ⚡ Agora (ou tecla H).',
+          how:['Abre um só ecrã com o que precisa de ti neste momento: filas paradas, armazéns cheios, energia negativa, comida a 0, recompensas do SAI, espaços de expedição livres e itens/oficiais a acabar.', 'Vermelho = já; amarelo = em breve; azul = informação. Um clique numa linha leva-te ao planeta e à página certa.', 'O número ao lado do nome no menu diz quantas coisas há em vermelho.'] },
+        { id:'nuvem', ic:'☁', t:'Nuvem', since:'2.0.66', where:'Menu da esquerda › ☁ Nuvem.',
+          how:['Grava sozinha de ~10 em 10 minutos — não precisas de fazer nada.', 'Num computador novo: instala o 404, abre o jogo e carrega em ☁ Nuvem › ⬇ Carregar da nuvem.', '⬆ Gravar na nuvem força uma gravação já.'] },
+        { id:'amort', ic:'⭐', t:'Amortização ("Melhor aqui")', since:'2.0.66', where:'Páginas de Recursos, Instalações, Forma de Vida e Pesquisas.',
+          how:['A faixa por baixo dos edifícios diz o que se paga mais depressa nesse planeta e o seguinte.', 'As etiquetas por baixo de cada edifício mostram em quantos dias se paga.', 'Na lista de amortização há agora também «Astrofísica + planeta novo»: o custo de montar uma colónia igual à média das tuas e em quanto tempo se paga.'] },
+        { id:'sai', ic:'📊', t:'Rendimento do SAI', since:'2.0.70', where:'Página do SAI › caixa «📊 404 · Rendimento do SAI» no topo (clica para abrir).',
+          how:['Recolhe as recompensas como sempre («Recolher recompensas» → «Aceite») e faz os scans no Sensor — o 404 conta sozinho.', 'Vês, por semana, semana passada, mês e desde sempre: lítio gasto, MSU e naves ganhas, e quanto rende cada milhão de lítio.', 'Compara as linhas: se o «MSU / 1M lítio» desce, as anomalias que escolhes estão a render menos.'] },
+        { id:'itens', ic:'⏳', t:'Itens e oficiais', since:'2.0.70', where:'Por baixo do cabeçalho de cada planeta (linha «⏳ … itens ativos»).',
+          how:['Fechada mostra o item que acaba primeiro; um clique abre a lista com o tempo de cada item e de cada oficial.', 'Verde = mais de 2 dias, amarelo = menos de 48 h, vermelho = menos de 12 h.', 'O ⚡ Agora avisa quando um item acaba em menos de 12 h ou já acabou e quando um oficial tem menos de 3 dias.', 'O 404 só sabe os itens de um planeta depois de o visitares.'] },
+        { id:'leilao', ic:'📈', t:'Preços do Leiloeiro', since:'2.0.70', where:'Mercador › Leiloeiro › caixa «📈 404 · Preços do Leiloeiro».',
+          how:['Abre o Leiloeiro pelo menos uma vez por dia para o 404 ir juntando os preços (guarda 60 dias).', 'A linha 🏷 diz se o lote atual está barato, no preço habitual ou caro, comparado com o que esse item costuma fechar.', 'A linha 🕐 mostra as horas em que costuma sair mais barato.'] },
+        { id:'espi', ic:'🛰️', t:'Relatórios de espionagem', since:'2.0.67', where:'Mensagens › Espionagem.',
+          how:['A barra «🛰️ 404 Relatórios» só aparece no separador Espionagem e resume os relatórios abertos.'] },
+    ],
+    cmp(a, b) { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for(let i = 0; i < 3; i++) if((x[i] || 0) != (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); return 0; },
+    seen() { try { return localStorage.getItem(this.seenKey) || '0.0.0'; } catch(e) { return '0.0.0'; } },
+    open()
+    {
+        document.getElementById('dk_guide_ov')?.remove();
+        const last = this.seen();
+        const esc = v => String(v).replace(/[&<>"]/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' })[c]);
+        const ov = document.createElement('div');
+        ov.id = 'dk_guide_ov';
+        ov.style.cssText = 'position:fixed;inset:0;z-index:100004;background:rgba(2,6,12,.62);display:flex;align-items:flex-start;justify-content:center;padding-top:6vh';
+        const secs = this.S.slice().sort((a, b) => this.cmp(b.since, a.since));
+        ov.innerHTML = `<div style="width:min(640px,94vw);max-height:84vh;display:flex;flex-direction:column;background:linear-gradient(180deg,#141c26,#0d131b);border:1px solid #38bdf866;border-radius:12px;box-shadow:0 18px 60px rgba(0,0,0,.7);color:#d6dee8;font:13px/1.45 system-ui,Arial,sans-serif">
+            <div style="display:flex;align-items:center;gap:10px;padding:12px 16px;border-bottom:1px solid #22303f;background:linear-gradient(90deg,#38bdf822,transparent)">
+                <b style="font-size:16px;color:#fff">📘 Guia do 404</b><span style="color:#8aa0b5;font-size:11px">como usar cada função · versão ${this.V}</span>
+                <span data-x style="margin-left:auto;cursor:pointer;color:#8aa0b5;font-size:18px">✕</span></div>
+            <div style="overflow:auto;padding:8px 16px 14px">
+            ${secs.map(x => `<div style="padding:10px 0;border-bottom:1px solid #1b2633">
+                <div style="font-weight:700;color:#fff;font-size:14px">${x.ic} ${esc(x.t)} ${this.cmp(x.since, last) > 0 ? '<span style="margin-left:6px;padding:1px 7px;border-radius:999px;background:#16a34a33;color:#86efac;border:1px solid #22c55e66;font-size:10px">NOVO</span>' : ''}</div>
+                <div style="color:#7dd3fc;font-size:12px;margin:2px 0 4px">📍 ${esc(x.where)}</div>
+                <ul style="margin:0;padding-left:18px">${x.how.map(h => `<li style="margin:2px 0">${esc(h)}</li>`).join('')}</ul></div>`).join('')}
+            <div style="margin-top:10px;color:#8aa0b5;font-size:11px">O 404 só lê o jogo e mostra informação: não envia frotas, não constrói, não licita e não ativa itens sozinho.</div>
+            </div></div>`;
+        const close = () => { ov.remove(); document.removeEventListener('keydown', onKey, true); };
+        const onKey = e => { if(e.key === 'Escape') { e.stopPropagation(); close(); } };
+        ov.addEventListener('click', e => { if(e.target === ov || e.target.closest('[data-x]')) close(); });
+        document.addEventListener('keydown', onKey, true);
+        document.body.append(ov);
+        try { localStorage.setItem(this.seenKey, this.V); } catch(e) {}
+        this.badge();
+    },
+    badge()
+    {
+        const lab = document.querySelector('#dk_guideMenu .textlabel'); if(!lab) return;
+        const nNew = this.S.filter(x => this.cmp(x.since, this.seen()) > 0).length;
+        lab.innerHTML = '📘 Guia' + (nNew ? ` <span style="padding:0 5px;border-radius:999px;background:#16a34a;color:#fff;font-size:9px">${nNew} novo${nNew > 1 ? 's' : ''}</span>` : '');
+    },
+    mount()
+    {
+        const menu = document.querySelector('#menuTable'); if(!menu) return;
+        let li = document.getElementById('dk_guideMenu');
+        if(!li)
+        {
+            li = document.createElement('li');
+            li.id = 'dk_guideMenu';
+            li.innerHTML = `<span class="menu_icon"><a class="tooltipRight" title="Guia do 404: como usar cada função" href="#"><i class="material-icons" style="color:#38bdf8">menu_book</i></a></span><a class="menubutton" href="#"><span class="textlabel">📘 Guia</span></a>`;
+            li.querySelectorAll('a').forEach(a => a.addEventListener('click', e => { e.preventDefault(); this.open(); }));
+        }
+        const cl = document.getElementById('dk_cloudMenu'), td = document.getElementById('dk_todayMenu');
+        const anchor = cl || td;
+        if(anchor) { if(anchor.nextElementSibling !== li) anchor.after(li); }
+        else if(menu.lastElementChild !== li) menu.append(li);
+        this.badge();
+    },
+    start()
+    {
+        if(this.started) return;
+        this.started = true;
+        // primeira vez de sempre: não marca tudo como novo, só o que entrou na versão atual
+        try { if(!localStorage.getItem(this.seenKey)) localStorage.setItem(this.seenKey, '2.0.69'); } catch(e) {}
+        let n = 0; const iv = setInterval(() => { try { this.mount(); } catch(e) {} if(++n > 12) clearInterval(iv); }, 1500);
+        try { this.mount(); } catch(e) {}
+    },
+};
+
 if(!cmdDuplicate)
 {
     const dkNewStart = () => setTimeout(() =>
     {
         const o = (typeof unsafeWindow !== 'undefined' ? unsafeWindow : window).ogl;
         try { CmdItems.start(); } catch(e) { console.warn('404 itens', e); }
+        try { CmdGuide.start(); } catch(e) { console.warn('404 guia', e); }
         try { CmdOrionStats.start(o); } catch(e) { console.warn('404 SAI stats', e); }
         try { CmdAuctionPlus.start(o); } catch(e) { console.warn('404 leiloeiro+', e); }
     }, 2500);
